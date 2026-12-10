@@ -1,6 +1,6 @@
 [package]
 name = "rustify"
-version = "1.0.0"
+version = "1.1.0"
 description = "Rustify — Minimalist Rust Spotify desktop client integrated with Wallpaper Engine"
 authors = ["Rustify"]
 edition = "2021"

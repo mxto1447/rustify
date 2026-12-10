@@ -279,6 +279,7 @@ pub struct LyricsResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BootstrapInfo {
+    pub current_version: String,
     pub media_server_port: u16,
     pub settings: AppSettings,
     pub spotify_connected: bool,
@@ -288,4 +289,45 @@ pub struct BootstrapInfo {
     pub needs_streaming_reauth: bool,
     pub builtin_ready: bool,
     pub soloist_status: SoloistStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnifiedLoginResult {
+    pub soloist_status: SoloistStatus,
+    pub spotify_connected: bool,
+    pub spotify_user: Option<String>,
+    pub spotify_product: Option<String>,
+    pub oauth_redirect_uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangelogEntry {
+    pub version: String,
+    pub tag: String,
+    pub title: String,
+    pub published_at: Option<String>,
+    pub body: String,
+    pub html_url: Option<String>,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateStatusInfo {
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub release_title: Option<String>,
+    pub release_notes: Option<String>,
+    pub published_at: Option<String>,
+    pub html_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub asset_size_bytes: u64,
+    pub changelog: Vec<ChangelogEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateProgressEvent {
+    pub stage: String,
+    pub percent: u8,
+    pub message: String,
 }

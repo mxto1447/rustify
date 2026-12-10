@@ -9,13 +9,15 @@ pub mod perf;
 mod smtc;
 mod soloist;
 mod spotify_api;
+mod updater;
 mod wallpaper_engine;
 
 use audio_player::NativeAudioPlayer;
 use media_server::MediaServerState;
 use models::{
     AppSettings, BootstrapInfo, ConnectDevice, LyricsResponse, NowPlayingState, PlaylistSummary,
-    QueueState, SearchResults, SoloistStatus, TrackInfo, WallpaperEngineStatus, WallpaperItem,
+    QueueState, SearchResults, SoloistStatus, TrackInfo, UnifiedLoginResult, UpdateStatusInfo,
+    WallpaperEngineStatus, WallpaperItem,
 };
 use soloist::SoloistManager;
 use spotify_api::{SpotifyClient, OAUTH_REDIRECT_URI};
@@ -52,6 +54,7 @@ async fn get_bootstrap_info(state: State<'_, AppState>) -> Result<BootstrapInfo,
     };
 
     Ok(BootstrapInfo {
+        current_version: updater::CURRENT_VERSION.to_string(),
         media_server_port,
         settings,
         spotify_connected,
@@ -390,8 +393,8 @@ async fn spotify_login(
     client_secret: Option<String>,
     redirect_uri: Option<String>,
 ) -> Result<(String, Option<String>), String> {
-    if !state.soloist.is_paired().await {
-        return Err("Vincula tu cuenta con Spotify Soloist antes de autorizar la biblioteca.".into());
+    if !state.soloist.is_running().await {
+        return Err("Inicia primero Spotify Soloist o usa el inicio de sesión unificado.".into());
     }
     {
         if let Ok(mut guard) = state.settings.write() {
@@ -413,9 +416,17 @@ async fn spotify_login(
         .start_oauth_pkce(client_id, client_secret, redirect_uri)
         .await?;
 
+    // Auto-pair Soloist via Spotify Connect API when visible on the account
     if !state.soloist.is_paired().await {
-        state.spotify.logout().await?;
-        return Err("La sesión de Soloist terminó durante la autorización.".into());
+        if let Some(dev) = state
+            .spotify
+            .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
+            .await
+        {
+            let _ = state.spotify.transfer_playback(&dev.id, false).await;
+            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            let _ = state.soloist.refresh_auth_state().await;
+        }
     }
 
     Ok((
@@ -424,6 +435,139 @@ async fn spotify_login(
             .unwrap_or_else(|| "Usuario de Spotify".to_string()),
         tokens.user_product,
     ))
+}
+
+#[tauri::command]
+async fn unified_spotify_login(
+    state: State<'_, AppState>,
+    soloist_api_key: String,
+    soloist_exe_path: Option<String>,
+    client_id: String,
+    client_secret: Option<String>,
+    redirect_uri: Option<String>,
+) -> Result<UnifiedLoginResult, String> {
+    let clean_key = soloist_api_key.trim().to_string();
+    let clean_exe = soloist_exe_path.unwrap_or_default().trim().to_string();
+    let clean_cid = client_id.trim().to_string();
+    let clean_sec = client_secret
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let clean_redir = redirect_uri
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(OAUTH_REDIRECT_URI)
+        .to_string();
+
+    if !clean_cid.is_empty() {
+        if clean_cid == spotify_api::LIBRESPOT_CLIENT_ID {
+            return Err("Usa el Client ID de tu propia app en developer.spotify.com/dashboard.".into());
+        }
+        if !SpotifyClient::looks_like_client_id(&clean_cid) {
+            return Err("El Client ID de Spotify debe tener 32 caracteres hexadecimales.".into());
+        }
+    }
+
+    // 1. Start Soloist if not already running
+    if !state.soloist.is_running().await {
+        if clean_key.is_empty() {
+            return Err("Ingresa tu clave de Spotify Soloist.".into());
+        }
+        state.native_player.disconnect().await;
+        state.soloist.start(&clean_key, &clean_exe).await?;
+    }
+
+    {
+        if let Ok(mut guard) = state.settings.write() {
+            if !clean_key.is_empty() {
+                guard.soloist_api_key = clean_key;
+            }
+            guard.soloist_exe_path = clean_exe.clone();
+            guard.playback_engine = "soloist".to_string();
+            if !clean_cid.is_empty() {
+                guard.spotify_client_id = clean_cid.clone();
+                guard.spotify_client_secret = clean_sec.clone();
+                guard.spotify_redirect_uri = clean_redir.clone();
+            }
+            let _ = config::save_settings(&guard);
+        }
+    }
+
+    // 2. Simultaneously authorize Spotify Web API Library if Client ID is provided and not yet connected
+    let (mut spotify_connected, mut spotify_user, mut spotify_product, _) =
+        state.spotify.status().await;
+
+    if !clean_cid.is_empty() && !spotify_connected {
+        let tokens = state
+            .spotify
+            .start_oauth_pkce(
+                clean_cid,
+                if clean_sec.is_empty() {
+                    None
+                } else {
+                    Some(clean_sec)
+                },
+                Some(clean_redir.clone()),
+            )
+            .await?;
+        spotify_connected = true;
+        spotify_user = Some(
+            tokens
+                .user_display_name
+                .unwrap_or_else(|| "Usuario de Spotify".to_string()),
+        );
+        spotify_product = tokens.user_product;
+    }
+
+    // 3. Auto-activate Soloist device via Spotify Web API if already discoverable, or open Spotify Desktop
+    if spotify_connected && !state.soloist.is_paired().await {
+        for _ in 0..3 {
+            if let Some(dev) = state
+                .spotify
+                .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
+                .await
+            {
+                let _ = state.spotify.transfer_playback(&dev.id, false).await;
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if state.soloist.refresh_auth_state().await {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        }
+    }
+
+    let soloist_status = state.soloist.status(&clean_exe).await;
+    if !soloist_status.paired {
+        let _ = open_spotify_desktop();
+    }
+
+    Ok(UnifiedLoginResult {
+        soloist_status,
+        spotify_connected,
+        spotify_user,
+        spotify_product,
+        oauth_redirect_uri: clean_redir,
+    })
+}
+
+#[tauri::command]
+async fn get_changelog_and_updates(online: Option<bool>) -> Result<UpdateStatusInfo, String> {
+    if online.unwrap_or(false) {
+        updater::check_updates(false).await
+    } else {
+        Ok(updater::bundled_status_info())
+    }
+}
+
+#[tauri::command]
+async fn install_app_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    updater::install_latest_update(app, state.soloist.clone()).await
 }
 
 #[tauri::command]
@@ -682,15 +826,21 @@ fn open_spotify_desktop() -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    updater::cleanup_old_update_files();
     let settings = config::load_settings();
     let initial_soloist_key = settings.soloist_api_key.clone();
     let initial_soloist_exe = settings.soloist_exe_path.clone();
+    let restored_tokens = if !initial_soloist_key.trim().is_empty() {
+        config::load_tokens()
+    } else {
+        None
+    };
     let media_state = MediaServerState::default();
     let app_state = AppState {
         settings: RwLock::new(settings),
         media_port: RwLock::new(0),
         media_state: media_state.clone(),
-        spotify: Arc::new(SpotifyClient::new()),
+        spotify: Arc::new(SpotifyClient::with_initial_tokens(restored_tokens)),
         native_player: NativeAudioPlayer::new(),
         soloist: SoloistManager::new(),
     };
@@ -705,8 +855,11 @@ pub fn run() {
                 if *focused {
                     perf::set_eco_qos(false);
                 } else {
+                    live_capture::release_capture_buffers();
                     perf::set_eco_qos(true);
-                    perf::trim_working_set(false, true);
+                    tauri::async_runtime::spawn_blocking(|| {
+                        perf::trim_working_set(true, false);
+                    });
                 }
             }
             tauri::WindowEvent::Resized(_) => {
@@ -718,7 +871,7 @@ pub fn run() {
                         live_capture::release_capture_buffers();
                         perf::set_eco_qos(true);
                         tauri::async_runtime::spawn_blocking(|| {
-                            perf::trim_working_set(true, true);
+                            perf::trim_working_set(true, false);
                         });
                     } else if vis && !prev {
                         perf::set_eco_qos(false);
@@ -787,15 +940,14 @@ pub fn run() {
                     let st = mem_handle.state::<AppState>();
                     (st.soloist.clone(), st.native_player.clone())
                 };
-                tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
-                let active = soloist.is_actively_playing().await || native.is_playing().await;
+                tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
                 let _ = tokio::task::spawn_blocking(move || {
-                    perf::trim_working_set(true, active);
+                    perf::trim_working_set(true, false);
                 })
                 .await;
 
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                     let active = soloist.is_actively_playing().await || native.is_playing().await;
                     let include_children = !perf::is_window_focused() || !perf::is_window_visible();
                     let _ = tokio::task::spawn_blocking(move || {
@@ -816,7 +968,10 @@ pub fn run() {
             get_now_playing,
             media_control,
             spotify_login,
+            unified_spotify_login,
             spotify_logout,
+            get_changelog_and_updates,
+            install_app_update,
             spotify_search,
             spotify_get_playlists,
             spotify_get_playlist_tracks,

@@ -1,11 +1,11 @@
 :root {
   --bg-void: #090b10;
-  --glass-surface: rgba(13, 16, 23, 0.52);
-  --glass-elevated: rgba(18, 22, 32, 0.72);
-  --glass-card: rgba(255, 255, 255, 0.045);
-  --glass-card-hover: rgba(255, 255, 255, 0.085);
-  --glass-hairline: rgba(255, 255, 255, 0.09);
-  --glass-hairline-strong: rgba(255, 255, 255, 0.16);
+  --glass-surface: rgba(13, 17, 25, 0.84);
+  --glass-elevated: rgba(18, 22, 33, 0.92);
+  --glass-card: rgba(20, 25, 36, 0.72);
+  --glass-card-hover: rgba(28, 35, 50, 0.84);
+  --glass-hairline: rgba(255, 255, 255, 0.095);
+  --glass-hairline-strong: rgba(255, 255, 255, 0.17);
   --ink-primary: #f4f6fa;
   --ink-secondary: #9ca6b8;
   --ink-muted: #6c7689;
@@ -124,7 +124,15 @@ button {
   display: block;
 }
 
-/* Zero-CPU mode when minimized/hidden or playback is idle */
+/* Eliminate multi-pass D3D11 backdrop-filter render targets across WebView2 (~120 MB GPU RAM saved) */
+*,
+*::before,
+*::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Zero-CPU mode when minimized/hidden/unfocused or playback is idle */
 html.app-hidden *,
 html.app-hidden *::before,
 html.app-hidden *::after {
@@ -193,9 +201,8 @@ html.app-idle .am-blob {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-  background: rgba(10, 13, 19, 0.72);
-  backdrop-filter: blur(22px) saturate(150%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(10, 13, 19, 0.92);
 }
 
 .titlebar-left {
@@ -346,10 +353,9 @@ html.app-idle .am-blob {
   justify-content: space-between;
   padding: 12px 10px;
   border-radius: 0;
-  background: rgba(10, 13, 19, 0.64);
+  background: rgba(10, 13, 19, 0.88);
   border: none;
-  border-right: 1px solid rgba(255, 255, 255, 0.075);
-  backdrop-filter: blur(28px) saturate(155%);
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
   transition: width 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.26s ease;
 }
 
@@ -748,13 +754,13 @@ html.app-idle .am-blob {
 
 .np-artwork-glow {
   position: absolute;
-  inset: 6%;
-  width: 88%;
-  height: 88%;
-  object-fit: cover;
-  border-radius: 26px;
-  filter: blur(46px) saturate(185%);
-  opacity: 0.56;
+  inset: -12%;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(var(--accent-r), var(--accent-g), var(--accent-b), 0.42) 0%,
+    transparent 68%
+  );
   pointer-events: none;
   z-index: 0;
 }
@@ -2363,27 +2369,21 @@ html.app-idle .am-blob {
 
 .am-blob {
   position: absolute;
-  width: 82vmax;
-  height: 82vmax;
-  object-fit: cover;
-  border-radius: 46%;
-  filter: blur(95px) saturate(195%) brightness(0.72);
-  opacity: 0.78;
-  will-change: transform;
+  width: 80vmax;
+  height: 80vmax;
+  border-radius: 50%;
+  opacity: 0.72;
 }
 
 .am-blob-1 {
   top: -28%;
   left: -18%;
-  animation: amDrift1 28s ease-in-out infinite alternate;
 }
 
 .am-blob-2 {
   bottom: -32%;
   right: -18%;
-  opacity: 0.66;
-  filter: blur(110px) saturate(210%) brightness(0.66);
-  animation: amDrift2 34s ease-in-out infinite alternate;
+  opacity: 0.58;
 }
 
 .am-blob-accent {
@@ -3365,4 +3365,381 @@ html.app-idle .am-blob {
 .login-eye-btn:hover {
   color: var(--ink-primary);
   background: rgba(255, 255, 255, 0.08);
+}
+
+/* ==================== UNIFIED LOGIN & IN-APP CHANGELOG ==================== */
+.login-card.login-card-unified {
+  width: min(500px, 100%);
+  gap: 14px;
+}
+
+.login-fields-stack {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.login-field-group {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.login-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.login-inline-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #3be477;
+}
+
+.login-inline-link:hover {
+  text-decoration: underline;
+}
+
+.glass-input {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: rgba(7, 9, 14, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.glass-input:focus {
+  border-color: rgba(59, 228, 119, 0.55);
+}
+
+.login-redirect-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.login-redirect-input {
+  flex: 1;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.login-copy-btn {
+  height: 38px;
+  padding: 0 12px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+}
+
+.login-step-done {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 13px;
+  background: rgba(29, 185, 84, 0.13);
+  border: 1px solid rgba(29, 185, 84, 0.3);
+  color: #86efac;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.login-hint-box {
+  max-width: 100%;
+  font-size: 12px;
+  padding: 8px 12px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.login-actions-dual {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nav-badge.accent {
+  background: rgba(59, 228, 119, 0.2);
+  color: #3be477;
+  border: 1px solid rgba(59, 228, 119, 0.36);
+  font-weight: 700;
+}
+
+.update-pill {
+  color: #3be477;
+  background: rgba(29, 185, 84, 0.16);
+  border-color: rgba(59, 228, 119, 0.36);
+  margin-right: 6px;
+}
+
+.update-pill:hover {
+  background: rgba(29, 185, 84, 0.25);
+}
+
+.cl-view {
+  max-width: 860px;
+}
+
+.cl-updater-hero {
+  padding: 20px 22px;
+  border-radius: 20px;
+  background: rgba(15, 19, 28, 0.88);
+  border: 1px solid var(--glass-hairline-strong);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.cl-updater-hero.has-update {
+  background: linear-gradient(
+    135deg,
+    rgba(29, 185, 84, 0.14) 0%,
+    rgba(15, 19, 28, 0.92) 70%
+  );
+  border-color: rgba(59, 228, 119, 0.4);
+}
+
+.cl-updater-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cl-version-stamp {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cl-version-tag {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.cl-channel-pill {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--ink-secondary);
+}
+
+.cl-update-headline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+}
+
+.cl-update-headline strong {
+  color: var(--ink-primary);
+}
+
+.cl-install-btn {
+  height: 40px;
+  padding: 0 18px;
+}
+
+.cl-progress-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.cl-progress-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+}
+
+.cl-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+
+.cl-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.cl-timeline {
+  display: flex;
+  flex-direction: column;
+}
+
+.cl-entry {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 14px;
+}
+
+.cl-entry-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 22px;
+}
+
+.cl-node {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.25);
+  border: 2px solid #090b10;
+  flex-shrink: 0;
+}
+
+.cl-node.active {
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent-glow);
+}
+
+.cl-stem {
+  width: 1px;
+  flex: 1;
+  background: rgba(255, 255, 255, 0.1);
+  margin-top: 6px;
+}
+
+.cl-entry:last-child .cl-stem {
+  display: none;
+}
+
+.cl-entry-card {
+  margin-bottom: 16px;
+  padding: 18px 20px;
+}
+
+.cl-entry.current .cl-entry-card {
+  border-color: rgba(var(--accent-r), var(--accent-g), var(--accent-b), 0.32);
+}
+
+.cl-entry-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.cl-entry-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cl-entry-ver {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink-primary);
+}
+
+.cl-entry-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.cl-badge-installed {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cl-entry-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.cl-entry-date {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.cl-entry-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cl-section-heading {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-secondary);
+  margin-top: 4px;
+}
+
+.cl-paragraph {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: rgba(244, 246, 250, 0.86);
+}
+
+.cl-bullet-list {
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: rgba(244, 246, 250, 0.88);
+}
+
+.cl-bullet-list strong {
+  color: #ffffff;
 }

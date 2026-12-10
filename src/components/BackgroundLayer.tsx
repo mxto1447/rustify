@@ -152,9 +152,20 @@ const BackgroundLayerInner: React.FC<Props> = ({
     };
   }, []);
 
-  const blurStyle: React.CSSProperties = {
-    filter: settings.blur_px > 0 ? `blur(${settings.blur_px}px)` : "none",
-  };
+  // 4x optical downsampling when blurred cuts GPU Gaussian blur pixels & VRAM by 16x
+  const subsampled = settings.blur_px >= 6;
+  const blurStyle: React.CSSProperties = subsampled
+    ? {
+        width: "26%",
+        height: "26%",
+        inset: 0,
+        transform: "scale(4)",
+        transformOrigin: "top left",
+        filter: `blur(${Math.max(1.5, settings.blur_px / 4).toFixed(1)}px)`,
+      }
+    : {
+        filter: settings.blur_px > 0 ? `blur(${settings.blur_px}px)` : "none",
+      };
 
   const renderMedia = () => {
     if (settings.mode === "ambient_glass" || !mediaPort) {

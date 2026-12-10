@@ -1,6 +1,7 @@
 import React from "react";
 import {
   Disc3,
+  History,
   House,
   Library,
   Music2,
@@ -17,6 +18,8 @@ interface Props {
   activeTab: NavTab;
   collapsed: boolean;
   wallpaperCount: number;
+  currentVersion: string;
+  updateAvailable: boolean;
   spotifyConnected: boolean;
   spotifyUser: string | null;
   playlists: PlaylistSummary[];
@@ -32,6 +35,8 @@ const SidebarInner: React.FC<Props> = ({
   activeTab,
   collapsed,
   wallpaperCount,
+  currentVersion,
+  updateAvailable,
   spotifyConnected,
   spotifyUser,
   playlists,
@@ -49,7 +54,13 @@ const SidebarInner: React.FC<Props> = ({
     { id: "library", label: "Biblioteca", icon: <Library size={17} /> },
   ];
 
-  const studioItems: { id: NavTab; label: string; icon: React.ReactNode; badge?: string }[] = [
+  const studioItems: {
+    id: NavTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: string;
+    highlightBadge?: boolean;
+  }[] = [
     {
       id: "wallpaper",
       label: "Fondos",
@@ -57,6 +68,13 @@ const SidebarInner: React.FC<Props> = ({
       badge: wallpaperCount > 0 ? String(wallpaperCount) : undefined,
     },
     { id: "equalizer", label: "Ecualizador", icon: <Sliders size={17} /> },
+    {
+      id: "changelog",
+      label: "Novedades",
+      icon: <History size={17} />,
+      badge: updateAvailable ? "Nueva" : `v${currentVersion}`,
+      highlightBadge: updateAvailable,
+    },
     { id: "settings", label: "Ajustes", icon: <Settings size={17} /> },
   ];
 
@@ -126,7 +144,11 @@ const SidebarInner: React.FC<Props> = ({
             >
               {item.icon}
               {!collapsed && <span>{item.label}</span>}
-              {!collapsed && item.badge && <span className="nav-badge">{item.badge}</span>}
+              {!collapsed && item.badge && (
+                <span className={`nav-badge ${item.highlightBadge ? "accent" : ""}`}>
+                  {item.badge}
+                </span>
+              )}
             </button>
           ))}
         </div>

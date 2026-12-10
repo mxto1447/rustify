@@ -74,9 +74,13 @@ bun run tauri dev
 
 ## Configuración de Spotify
 
-1. Obtén tu clave personal de [Spotify Soloist](https://developer.spotify.com/documentation/soloist) y pulsa **Iniciar sesión con Spotify** en Rustify. No introduzcas tu contraseña.
-2. Desde tu cuenta en la aplicación Spotify, selecciona **Rustify Soloist** en la lista de dispositivos de la misma red. La aplicación requiere este emparejamiento incluso para usar archivos locales.
-3. Para consultar playlists privadas, ve a **Ajustes** y autoriza la biblioteca con esa misma cuenta en Spotify. Soloist no ofrece una operación para leer playlists ni expone la identidad de la cuenta emparejada. Este permiso de Web API usa el Client ID de tu aplicación personal y su URI de redirección registrada; no sustituye al emparejamiento. Rustify conserva el token en memoria, por lo que tendrás que autorizar la biblioteca de nuevo al reiniciar.
+1. Obtén tu clave personal de [Spotify Soloist](https://developer.spotify.com/documentation/soloist) y el **Client ID** de tu aplicación personal en el [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) (con la Redirect URI `http://127.0.0.1:5173/callback`).
+2. En la pantalla inicial de Rustify, introduce ambos datos y pulsa **Iniciar sesión en Soloist y Biblioteca**: la aplicación iniciará el receptor Soloist y autorizará tu biblioteca y playlists de una sola vez, conservando la sesión entre reinicios.
+3. Si es la primera vez en esa red y el dispositivo aún no está emparejado, selecciona **Rustify Soloist** en la lista de dispositivos de Spotify (o pulsa **Vincular Soloist automáticamente**).
+
+## Actualizaciones sin reinstalar
+
+Desde la pestaña **Novedades** de la barra lateral puedes revisar el historial de cambios integrado y comprobar nuevas publicaciones en GitHub Releases. Cuando exista una versión superior, pulsa **Actualizar ahora**: Rustify descargará el nuevo ejecutable verificado, reemplazará el binario en caliente y se reiniciará automáticamente conservando tu sesión y configuración.
 
 ## Estructura
 

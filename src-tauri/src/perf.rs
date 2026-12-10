@@ -28,8 +28,13 @@ pub fn configure_webview_environment() {
     {
         if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
             let flags = [
+                "--enable-low-end-device-mode",
                 "--renderer-process-limit=1",
                 "--process-per-site",
+                "--num-raster-threads=1",
+                "--gpu-rasterization-msaa-sample-count=0",
+                "--disable-gpu-shader-disk-cache",
+                "--enable-features=NetworkServiceInProcess2",
                 "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,InterestFeedContentSuggestions,SpareRendererForSitePerProcess,AudioServiceOutOfProcess,CalculateNativeWinOcclusion",
                 "--disable-background-networking",
                 "--disable-component-update",
@@ -37,9 +42,9 @@ pub fn configure_webview_environment() {
                 "--disable-sync",
                 "--disable-extensions",
                 "--disable-breakpad",
-                "--disk-cache-size=16777216",
-                "--media-cache-size=16777216",
-                "--js-flags=--max-old-space-size=48",
+                "--disk-cache-size=8388608",
+                "--media-cache-size=8388608",
+                "--js-flags=--max-old-space-size=32 --optimize-for-size",
             ]
             .join(" ");
             std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", flags);
@@ -60,9 +65,17 @@ mod win_perf {
     const PROCESS_TERMINATE_RIGHT: u32 = 0x0001;
     const PROCESS_SET_QUOTA_RIGHT: u32 = 0x0100;
     const PROCESS_QUERY_LIMITED_INFO_RIGHT: u32 = 0x1000;
+    const PROCESS_MEMORY_PRIORITY_CLASS: i32 = 0;
+    const MEMORY_PRIORITY_LOW: u32 = 2;
+    const MEMORY_PRIORITY_NORMAL: u32 = 5;
     const PROCESS_POWER_THROTTLING_CLASS: i32 = 4;
     const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
     const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+
+    #[repr(C)]
+    struct MemoryPriorityInformation {
+        memory_priority: u32,
+    }
 
     #[repr(C)]
     struct ProcessEntry32W {
@@ -218,12 +231,25 @@ mod win_perf {
                 0
             },
         };
+        let mem_prio = MemoryPriorityInformation {
+            memory_priority: if enabled {
+                MEMORY_PRIORITY_LOW
+            } else {
+                MEMORY_PRIORITY_NORMAL
+            },
+        };
         unsafe {
             let _ = SetProcessInformation(
                 current_process_raw(),
                 PROCESS_POWER_THROTTLING_CLASS,
                 (&state as *const ProcessPowerThrottlingState).cast(),
                 std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+            );
+            let _ = SetProcessInformation(
+                current_process_raw(),
+                PROCESS_MEMORY_PRIORITY_CLASS,
+                (&mem_prio as *const MemoryPriorityInformation).cast(),
+                std::mem::size_of::<MemoryPriorityInformation>() as u32,
             );
         }
     }
