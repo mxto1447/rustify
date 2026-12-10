@@ -145,11 +145,11 @@ const NowPlayingViewInner: React.FC<Props> = ({
     ro.observe(canvas);
 
     const loop = (ts: number) => {
-      if (!nowPlaying.is_playing || document.hidden) {
+      if (!nowPlaying.is_playing || document.hidden || !document.hasFocus()) {
         rafId = 0;
         return;
       }
-      if (ts - lastDrawTs >= 41) {
+      if (ts - lastDrawTs >= 45) {
         lastDrawTs = ts;
         drawFrame(ts);
       }
@@ -163,18 +163,22 @@ const NowPlayingViewInner: React.FC<Props> = ({
       }
       if (document.hidden) return;
       drawFrame(performance.now());
-      if (nowPlaying.is_playing) {
+      if (nowPlaying.is_playing && document.hasFocus()) {
         rafId = requestAnimationFrame(loop);
       }
     };
 
     startOrStop();
     document.addEventListener("visibilitychange", startOrStop);
+    window.addEventListener("focus", startOrStop);
+    window.addEventListener("blur", startOrStop);
 
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
       document.removeEventListener("visibilitychange", startOrStop);
+      window.removeEventListener("focus", startOrStop);
+      window.removeEventListener("blur", startOrStop);
     };
   }, [visualizerStyle, nowPlaying.is_playing, nowPlaying.accent_color]);
 
@@ -290,9 +294,7 @@ const NowPlayingViewInner: React.FC<Props> = ({
         {/* Left: Crisp High-Res Artwork + Typography + Clean Visualizer */}
         <div className="np-showcase">
           <div className="np-artwork-wrap">
-            {track?.cover_url && (
-              <img className="np-artwork-glow" src={track.cover_url} alt="" aria-hidden="true" />
-            )}
+            {track?.cover_url && <div className="np-artwork-glow" aria-hidden="true" />}
             <button
               type="button"
               className={`np-artwork ${nowPlaying.is_playing ? "playing" : ""}`}

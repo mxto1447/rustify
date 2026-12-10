@@ -65,16 +65,15 @@ pub struct SpotifyClient {
 }
 
 impl SpotifyClient {
-    pub fn new() -> Self {
+    pub fn with_initial_tokens(initial: Option<SpotifyTokens>) -> Self {
         let http = Client::builder()
             .pool_max_idle_per_host(2)
             .pool_idle_timeout(Duration::from_secs(20))
             .build()
             .unwrap_or_else(|_| Client::new());
-        // Soloist doesn't expose an account ID to validate a previous user's library token.
         Self {
             http,
-            tokens: Mutex::new(None),
+            tokens: Mutex::new(initial),
             accent_cache: Mutex::new(HashMap::new()),
             last_player_poll: Mutex::new(None),
         }
@@ -382,6 +381,7 @@ impl SpotifyClient {
             has_streaming_scope: true,
         };
 
+        let _ = config::save_tokens(&tokens);
         *self.tokens.lock().await = Some(tokens.clone());
         Ok(tokens)
     }
@@ -430,6 +430,7 @@ impl SpotifyClient {
         }
         let expires_in = body["expires_in"].as_u64().unwrap_or(3600);
         tok.expires_at_epoch = Self::now_epoch() + expires_in.saturating_sub(60);
+        let _ = config::save_tokens(tok);
 
         Ok(tok.access_token.clone())
     }

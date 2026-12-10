@@ -706,6 +706,18 @@ impl SoloistManager {
         st.running && st.paired
     }
 
+    pub async fn shutdown_for_restart(&self) {
+        let mut guard = self.runtime.lock().await;
+        if let Some(mut rt) = guard.take() {
+            let _ = rt.stop_tx.send(true);
+            let _ = rt.child.kill().await;
+            let _ = rt.child.wait().await;
+        }
+        let d_dir = data_dir();
+        let _ = std::fs::remove_file(d_dir.join("ws.port"));
+        let _ = std::fs::remove_file(d_dir.join("ws.addr"));
+    }
+
     pub async fn stop(&self) -> SoloistStatus {
         {
             let mut guard = self.runtime.lock().await;
@@ -753,15 +765,14 @@ impl SoloistManager {
             "--ws",
             "127.0.0.1:0",
             "--cache-size",
-            "128",
-            "--verbose",
+            "32",
         ])
         .arg("--data-dir")
         .arg(&d_dir)
         .arg("--cache-dir")
         .arg(&c_dir)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
@@ -781,44 +792,6 @@ impl SoloistManager {
 
         let listening = Arc::new(Notify::new());
         let startup_done = Arc::new(AtomicBool::new(false));
-        if let Some(stdout) = child.stdout.take() {
-            let listen_clone = listening.clone();
-            let snap_clone = self.snapshot.clone();
-            let app_slot = self.app_handle.clone();
-            tokio::spawn(async move {
-                let mut lines = tokio::io::BufReader::new(stdout).lines();
-                let mut pending_codec: Option<String> = None;
-                while let Ok(Some(raw_line)) = lines.next_line().await {
-                    if !raw_line.contains("listening on")
-                        && !raw_line.contains("codec:")
-                        && !raw_line.contains("sample rate:")
-                    {
-                        continue;
-                    }
-                    let clean = strip_ansi(&raw_line);
-                    if clean.contains("websocket server listening on ") {
-                        listen_clone.notify_one();
-                    }
-                    let trimmed = clean.trim();
-                    if let Some(codec) = trimmed.strip_prefix("codec:") {
-                        pending_codec = Some(codec.trim().to_uppercase());
-                    } else if let Some(sr) = trimmed.strip_prefix("sample rate:") {
-                        let rate = sr.trim();
-                        if let Some(ref c) = pending_codec {
-                            let label = if c == "FLAC" {
-                                format!("FLAC Lossless · {}", rate)
-                            } else {
-                                format!("{} · {}", c, rate)
-                            };
-                            snap_clone.lock().await.stream_quality = Some(label);
-                            Self::emit_event(&app_slot, "soloist-updated").await;
-                            Self::emit_event(&app_slot, "playback-updated").await;
-                        }
-                    }
-                }
-            });
-        }
-
         let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
         if let Some(stderr) = child.stderr.take() {
             let err_buf = stderr_lines.clone();
@@ -987,6 +960,10 @@ impl SoloistManager {
                 stop_tx,
             });
         }
+
+        tokio::task::spawn_blocking(|| {
+            crate::perf::trim_working_set(true, false);
+        });
 
         Ok(self.status(custom_exe).await)
     }

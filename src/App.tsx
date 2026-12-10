@@ -7,6 +7,7 @@ import { audioEngine } from "./audioEngine";
 import rustifyLogo from "./assets/rustify-logo.png";
 import { AppleMusicFullscreen } from "./components/AppleMusicFullscreen";
 import { BackgroundLayer } from "./components/BackgroundLayer";
+import { ChangelogView } from "./components/ChangelogView";
 import { DevicesModal } from "./components/DevicesModal";
 import { EqualizerView } from "./components/EqualizerView";
 import { HomeView } from "./components/HomeView";
@@ -31,6 +32,8 @@ import type {
   QueueState,
   SoloistStatus,
   TrackInfo,
+  UpdateProgressEvent,
+  UpdateStatusInfo,
   WallpaperEngineStatus,
   WallpaperItem,
   WallpaperSettings,
@@ -109,6 +112,29 @@ export default function App() {
   const [isVisible, setIsVisible] = useState(() =>
     typeof document !== "undefined" ? !document.hidden : true
   );
+  const [isFocused, setIsFocused] = useState(() =>
+    typeof document !== "undefined" ? document.hasFocus() : true
+  );
+  const isForeground = isVisible && isFocused;
+  const lastSyncEpochRef = useRef<number>(Date.now());
+  const lastBaseProgressRef = useRef<number>(0);
+
+  const [currentVersion, setCurrentVersion] = useState("1.1.0");
+  const [updateInfo, setUpdateInfo] = useState<UpdateStatusInfo>({
+    current_version: "1.1.0",
+    latest_version: "1.1.0",
+    update_available: false,
+    release_title: "Rustify v1.1.0",
+    release_notes: null,
+    published_at: null,
+    html_url: "https://github.com/mxto1447/rustify/releases",
+    asset_name: null,
+    asset_size_bytes: 0,
+    changelog: [],
+  });
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
 
   const [localTracks, setLocalTracks] = useState<TrackInfo[]>([]);
   const [localActiveTrack, setLocalActiveTrack] = useState<TrackInfo | null>(null);
@@ -252,6 +278,8 @@ export default function App() {
         smtc_app_name: null,
       });
       setDisplayProgressMs(prog);
+      lastBaseProgressRef.current = prog;
+      lastSyncEpochRef.current = Date.now();
       return;
     }
 
@@ -260,6 +288,8 @@ export default function App() {
       if (st.track || !locTrack) {
         setNowPlaying(st);
         setDisplayProgressMs(st.progress_ms);
+        lastBaseProgressRef.current = st.progress_ms;
+        lastSyncEpochRef.current = Date.now();
       } else if (locTrack) {
         setNowPlaying((prev) => ({
           ...prev,
@@ -273,27 +303,82 @@ export default function App() {
     }
   }, []);
 
-  // Track window visibility & notify native Rust memory/EcoQoS controller
+  // Track window visibility + focus to suspend ALL rendering/timers at 0% CPU when unfocused or minimized
   useEffect(() => {
-    const onVis = () => {
-      const vis = !document.hidden;
+    const syncForeground = (vis: boolean, foc: boolean) => {
       setIsVisible(vis);
-      void api.setUiVisibility(vis);
-      if (vis && soloistPairedRef.current) {
-        void syncSoloistStatus();
+      setIsFocused(foc);
+      void api.setUiVisibility(vis && foc);
+      if (vis && foc && soloistPairedRef.current) {
+        if (nowPlayingRef.current.is_playing && nowPlayingRef.current.source !== "local") {
+          const elapsed = Math.max(0, Date.now() - lastSyncEpochRef.current);
+          const dur = nowPlayingRef.current.duration_ms;
+          const est = lastBaseProgressRef.current + elapsed;
+          setDisplayProgressMs(dur > 0 ? Math.min(dur, est) : est);
+        }
         void syncNowPlaying();
       }
     };
-    document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, [syncSoloistStatus, syncNowPlaying]);
 
-  // Freeze CSS background animations when hidden or playback is idle (0% GPU/CPU at rest)
+    const onVis = () => syncForeground(!document.hidden, document.hasFocus());
+    const onFocus = () => syncForeground(!document.hidden, true);
+    const onBlur = () => syncForeground(!document.hidden, false);
+
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [syncNowPlaying]);
+
+  // Freeze CSS background animations whenever unfocused, hidden, or playback is idle (0% GPU/CPU)
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.toggle("app-hidden", !isVisible);
-    root.classList.toggle("app-idle", !isVisible || !nowPlaying.is_playing);
-  }, [isVisible, nowPlaying.is_playing]);
+    root.classList.toggle("app-hidden", !isForeground);
+    root.classList.toggle("app-idle", !isForeground || !nowPlaying.is_playing);
+  }, [isForeground, nowPlaying.is_playing]);
+
+  const checkUpdatesOnline = useCallback(
+    async (notifyIfUpToDate = false) => {
+      setUpdateChecking(true);
+      try {
+        const res = await api.getChangelogAndUpdates(true);
+        setUpdateInfo(res);
+        if (res.current_version) setCurrentVersion(res.current_version);
+        if (res.update_available && res.latest_version) {
+          showToast(`Nueva versión v${res.latest_version} disponible en Novedades`);
+        } else if (notifyIfUpToDate) {
+          showToast(`Rustify v${res.current_version} está al día`);
+        }
+      } catch (e) {
+        if (notifyIfUpToDate) {
+          showToast(String(e));
+        }
+      } finally {
+        setUpdateChecking(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleInstallUpdate = useCallback(async () => {
+    setUpdateInstalling(true);
+    setUpdateProgress({
+      stage: "checking",
+      percent: 2,
+      message: "Iniciando actualización automática…",
+    });
+    try {
+      await api.installAppUpdate();
+    } catch (e) {
+      setUpdateInstalling(false);
+      setUpdateProgress(null);
+      showToast(String(e));
+    }
+  }, [showToast]);
 
   // Bootstrap app & subscribe to native Rust push events
   useEffect(() => {
@@ -301,10 +386,17 @@ export default function App() {
     let unlistenWe: (() => void) | null = null;
     let unlistenSoloist: (() => void) | null = null;
     let unlistenPlayback: (() => void) | null = null;
+    let unlistenUpdate: (() => void) | null = null;
+    let updateCheckTimer: number | null = null;
 
     const init = async () => {
       try {
-        const info = await api.getBootstrapInfo();
+        const [info, bundled] = await Promise.all([
+          api.getBootstrapInfo(),
+          api.getChangelogAndUpdates(false).catch(() => null),
+        ]);
+        if (info.current_version) setCurrentVersion(info.current_version);
+        if (bundled) setUpdateInfo(bundled);
         if (info.media_server_port > 0) setMediaPort(info.media_server_port);
         setSettings(info.settings);
         setSpotifyConnected(info.spotify_connected);
@@ -333,18 +425,34 @@ export default function App() {
         unlistenPlayback = await listen("playback-updated", () => {
           void syncNowPlaying();
         });
+        unlistenUpdate = await listen<UpdateProgressEvent>("update-progress", (ev) => {
+          setUpdateProgress(ev.payload);
+        });
       }
 
       await rescanWallpapers();
       await rescanLocalMusic();
+
+      // Single quiet check for new GitHub Releases 4s after startup (zero recurring polling)
+      updateCheckTimer = window.setTimeout(() => {
+        void api
+          .getChangelogAndUpdates(true)
+          .then((res) => {
+            setUpdateInfo(res);
+            if (res.current_version) setCurrentVersion(res.current_version);
+          })
+          .catch(() => {});
+      }, 4000);
     };
 
     void init();
     return () => {
+      if (updateCheckTimer !== null) window.clearTimeout(updateCheckTimer);
       unlistenPort?.();
       unlistenWe?.();
       unlistenSoloist?.();
       unlistenPlayback?.();
+      unlistenUpdate?.();
     };
   }, [rescanWallpapers, rescanLocalMusic, syncSoloistStatus, syncNowPlaying]);
 
@@ -382,7 +490,7 @@ export default function App() {
     root.style.setProperty("--accent-b", String(b));
   }, [nowPlaying.accent_color]);
 
-  // Event-driven Now Playing sync (0 polling when hidden, local, or Soloist paused)
+  // Event-driven Now Playing sync (0 polling when unfocused/hidden, local, or Soloist paused)
   useEffect(() => {
     if (!soloistStatus?.running || !soloistStatus.paired) {
       audioEngine.pause();
@@ -393,7 +501,7 @@ export default function App() {
       void syncNowPlaying();
     });
 
-    if (!isVisible) {
+    if (!isForeground) {
       return () => {
         audioEngine.onStateChange(null);
       };
@@ -401,21 +509,21 @@ export default function App() {
 
     void syncNowPlaying();
 
-    // Local audio and paused Soloist rely purely on push events (0% background polling)
-    if (localActiveTrack || (!nowPlaying.is_playing && soloistStatus.paired)) {
+    // Local audio and Soloist rely on push events (0% background polling)
+    if (localActiveTrack || soloistStatus.paired) {
       return () => {
         audioEngine.onStateChange(null);
       };
     }
 
-    const intervalMs = soloistStatus.paired ? 12000 : nowPlaying.is_playing ? 3000 : 8000;
+    const intervalMs = nowPlaying.is_playing ? 4000 : 10000;
     const id = window.setInterval(() => void syncNowPlaying(), intervalMs);
     return () => {
       audioEngine.onStateChange(null);
       window.clearInterval(id);
     };
   }, [
-    isVisible,
+    isForeground,
     localActiveTrack,
     nowPlaying.is_playing,
     soloistStatus?.running,
@@ -423,19 +531,21 @@ export default function App() {
     syncNowPlaying,
   ]);
 
-  // Adaptive progress interpolation: 0 Hz when paused/hidden, 250ms only on synced lyrics views, 1000ms otherwise
+  // Adaptive progress interpolation: 0 Hz when paused or unfocused/hidden!
   const needsFineLyricsSync =
     appleFullscreen || activeTab === "lyrics" || (activeTab === "now" && !zenMode);
 
   useEffect(() => {
-    if (!nowPlaying.is_playing || !isVisible) return;
-    const stepMs = needsFineLyricsSync ? 250 : 1000;
+    if (!nowPlaying.is_playing || !isForeground) return;
+    const stepMs = needsFineLyricsSync ? 300 : 1000;
     const id = window.setInterval(() => {
       if (nowPlaying.source === "local") {
         setDisplayProgressMs(audioEngine.getProgressMs());
       } else {
-        setDisplayProgressMs((prev) =>
-          Math.min(nowPlaying.duration_ms || prev + stepMs, prev + stepMs)
+        const elapsed = Math.max(0, Date.now() - lastSyncEpochRef.current);
+        const nextPos = lastBaseProgressRef.current + elapsed;
+        setDisplayProgressMs(
+          nowPlaying.duration_ms > 0 ? Math.min(nowPlaying.duration_ms, nextPos) : nextPos
         );
       }
     }, stepMs);
@@ -444,7 +554,7 @@ export default function App() {
     nowPlaying.is_playing,
     nowPlaying.duration_ms,
     nowPlaying.source,
-    isVisible,
+    isForeground,
     needsFineLyricsSync,
   ]);
 
@@ -510,6 +620,42 @@ export default function App() {
         spotify_redirect_uri: cleanRedir,
       }));
       showToast(`Sesión iniciada como ${name}`);
+    },
+    [showToast]
+  );
+
+  const handleUnifiedLogin = useCallback(
+    async (soloKey: string, soloExe: string, cid: string, redir: string) => {
+      const cleanRedir = redir.trim() || "http://127.0.0.1:5173/callback";
+      const res = await api.unifiedSpotifyLogin(
+        soloKey.trim(),
+        soloExe.trim(),
+        cid.trim(),
+        "",
+        cleanRedir
+      );
+      setSoloistStatus(res.soloist_status);
+      setSpotifyConnected(res.spotify_connected);
+      setSpotifyUser(res.spotify_user);
+      setSpotifyProduct(res.spotify_product);
+      setRedirectUri(res.oauth_redirect_uri);
+      setSettings((prev) => ({
+        ...prev,
+        soloist_api_key: soloKey.trim() || prev.soloist_api_key,
+        soloist_exe_path: soloExe.trim(),
+        playback_engine: "soloist",
+        spotify_client_id: cid.trim() || prev.spotify_client_id,
+        spotify_redirect_uri: res.oauth_redirect_uri,
+      }));
+      if (res.soloist_status.paired && res.spotify_connected) {
+        showToast(
+          `Conectado a Soloist y Biblioteca (${res.spotify_user || "Spotify"})`
+        );
+      } else if (res.spotify_connected) {
+        showToast(
+          `Biblioteca lista (${res.spotify_user || "Spotify"}) · Elige '${res.soloist_status.device_name}' en Spotify`
+        );
+      }
     },
     [showToast]
   );
@@ -630,13 +776,16 @@ export default function App() {
 
   const handleSeek = useCallback(
     async (ms: number) => {
-      setDisplayProgressMs(ms);
+      const targetMs = Math.floor(ms);
+      setDisplayProgressMs(targetMs);
+      lastBaseProgressRef.current = targetMs;
+      lastSyncEpochRef.current = Date.now();
       if (nowPlaying.source === "local") {
-        audioEngine.seek(ms);
+        audioEngine.seek(targetMs);
         return;
       }
       try {
-        await api.mediaControl("seek", { valueU64: Math.floor(ms) });
+        await api.mediaControl("seek", { valueU64: targetMs });
       } catch {
         // ignore
       }
@@ -969,6 +1118,19 @@ export default function App() {
     [persistSettings]
   );
 
+  const onOpenChangelogTab = useCallback(() => {
+    setZenMode(false);
+    setActiveTab("changelog");
+  }, []);
+
+  const onCheckUpdatesManual = useCallback(() => {
+    void checkUpdatesOnline(true);
+  }, [checkUpdatesOnline]);
+
+  const onInstallUpdateStable = useCallback(() => {
+    void handleInstallUpdate();
+  }, [handleInstallUpdate]);
+
   const showOnboarding = !hasSpotifySession(soloistStatus);
 
   return (
@@ -982,7 +1144,7 @@ export default function App() {
         settings={settings.wallpaper}
         weStatus={weStatus}
         wallpapers={wallpapers}
-        paused={!isVisible}
+        paused={!isForeground}
       />
 
       {!bootstrapped ? (
@@ -993,8 +1155,13 @@ export default function App() {
         <LoginView
           soloistApiKey={settings.soloist_api_key}
           soloistExePath={settings.soloist_exe_path}
+          spotifyClientId={settings.spotify_client_id}
+          spotifyRedirectUri={settings.spotify_redirect_uri || redirectUri}
+          spotifyConnected={spotifyConnected}
+          spotifyUser={spotifyUser}
           soloistStatus={soloistStatus}
-          onStartSoloist={startSoloist}
+          onUnifiedLogin={handleUnifiedLogin}
+          onActivateSoloist={handleActivateSoloist}
           onOpenSpotifyDesktop={api.openSpotifyDesktop}
         />
       ) : (
@@ -1004,9 +1171,13 @@ export default function App() {
             wallpapers={wallpapers}
             wallpaperSettings={settings.wallpaper}
             zenMode={zenMode}
+            latestUpdateVersion={
+              updateInfo.update_available ? updateInfo.latest_version : null
+            }
             onToggleZen={onTitleToggleZen}
             onOpenSearch={onOpenSearchTab}
             onOpenWallpaper={onOpenWallpaperTab}
+            onOpenChangelog={onOpenChangelogTab}
           />
 
           <div className="app-body">
@@ -1014,6 +1185,8 @@ export default function App() {
               activeTab={activeTab}
               collapsed={settings.sidebar_collapsed}
               wallpaperCount={wallpapers.length}
+              currentVersion={currentVersion}
+              updateAvailable={updateInfo.update_available}
               spotifyConnected={spotifyConnected}
               spotifyUser={spotifyUser}
               playlists={playlists}
@@ -1135,6 +1308,17 @@ export default function App() {
                   visualizerStyle={settings.visualizer_style}
                   onChangeEq={onChangeEqStable}
                   onChangeVisualizer={onChangeVisualizerStable}
+                />
+              )}
+
+              {activeTab === "changelog" && (
+                <ChangelogView
+                  updateInfo={updateInfo}
+                  checking={updateChecking}
+                  installing={updateInstalling}
+                  progress={updateProgress}
+                  onCheckUpdates={onCheckUpdatesManual}
+                  onInstallUpdate={onInstallUpdateStable}
                 />
               )}
 

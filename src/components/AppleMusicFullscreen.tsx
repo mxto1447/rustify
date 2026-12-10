@@ -158,20 +158,11 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
       onMouseMove={scheduleAutoHide}
       onClick={scheduleAutoHide}
     >
-      {/* Dynamic Apple Music fluid mesh or Wallpaper Engine passthrough */}
+      {/* Dynamic Apple Music ambient mesh or Wallpaper Engine passthrough (zero 82vmax GPU blur textures) */}
       {bgMode === "artwork" ? (
         <div className="am-backdrop" aria-hidden="true">
-          {track?.cover_url ? (
-            <>
-              <img className="am-blob am-blob-1" src={track.cover_url} alt="" />
-              <img className="am-blob am-blob-2" src={track.cover_url} alt="" />
-            </>
-          ) : (
-            <>
-              <div className="am-blob am-blob-1 am-blob-accent" />
-              <div className="am-blob am-blob-2 am-blob-accent-alt" />
-            </>
-          )}
+          <div className="am-blob am-blob-1 am-blob-accent" />
+          <div className="am-blob am-blob-2 am-blob-accent-alt" />
           <div className="am-scrim" />
         </div>
       ) : (

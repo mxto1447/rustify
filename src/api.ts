@@ -10,6 +10,8 @@ import type {
   SearchResults,
   SoloistStatus,
   TrackInfo,
+  UnifiedLoginResult,
+  UpdateStatusInfo,
   WallpaperEngineStatus,
   WallpaperItem,
 } from "./types";
@@ -122,6 +124,7 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>, fallba
 export const api = {
   getBootstrapInfo: () =>
     safeInvoke<BootstrapInfo>("get_bootstrap_info", undefined, () => ({
+      current_version: "1.1.0",
       media_server_port: 0,
       settings: {
         wallpaper: {
@@ -233,6 +236,71 @@ export const api = {
         return ["jhsl337_", "premium"];
       }
     ),
+  unifiedSpotifyLogin: (
+    soloistApiKey: string,
+    soloistExePath: string,
+    clientId: string,
+    clientSecret?: string,
+    redirectUri?: string
+  ) =>
+    safeInvoke<UnifiedLoginResult>(
+      "unified_spotify_login",
+      {
+        soloistApiKey,
+        soloistExePath: soloistExePath || null,
+        clientId,
+        clientSecret: clientSecret ?? null,
+        redirectUri: redirectUri ?? null,
+      },
+      () => {
+        previewConnected = true;
+        return {
+          soloist_status: {
+            installed: true,
+            running: true,
+            paired: true,
+            is_active: true,
+            device_name: "Rustify Soloist",
+            exe_path: null,
+            ws_port: 16286,
+            stream_quality: "Lossless",
+            last_error: null,
+          },
+          spotify_connected: Boolean(clientId.trim()),
+          spotify_user: clientId.trim() ? "jhsl337_" : null,
+          spotify_product: clientId.trim() ? "premium" : null,
+          oauth_redirect_uri: redirectUri || "http://127.0.0.1:5173/callback",
+        };
+      }
+    ),
+  getChangelogAndUpdates: (online = false) =>
+    safeInvoke<UpdateStatusInfo>(
+      "get_changelog_and_updates",
+      { online },
+      () => ({
+        current_version: "1.1.0",
+        latest_version: "1.1.0",
+        update_available: false,
+        release_title: "Rustify v1.1.0",
+        release_notes: "Inicio de sesión unificado, actualizador integrado y optimización de recursos.",
+        published_at: null,
+        html_url: "https://github.com/mxto1447/rustify/releases",
+        asset_name: "rustify.exe",
+        asset_size_bytes: 0,
+        changelog: [
+          {
+            version: "1.1.0",
+            tag: "v1.1.0",
+            title: "Rustify v1.1.0",
+            published_at: null,
+            body: "- Inicio de sesión doble en un solo paso (Soloist + Biblioteca).\n- Actualizador automático sin reinstalar.\n- Historial de versiones integrado y 0 % CPU en segundo plano.",
+            html_url: "https://github.com/mxto1447/rustify/releases/tag/v1.1.0",
+            is_current: true,
+          },
+        ],
+      })
+    ),
+  installAppUpdate: () => safeInvoke<void>("install_app_update"),
   spotifyLogout: () =>
     safeInvoke<void>("spotify_logout", undefined, () => {
       previewConnected = false;

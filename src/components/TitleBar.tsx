@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntime } from "../api";
 import {
+  ArrowUpCircle,
   Maximize2,
   Minimize2,
   Minus,
@@ -19,9 +20,11 @@ interface Props {
   wallpapers: WallpaperItem[];
   wallpaperSettings: WallpaperSettings;
   zenMode: boolean;
+  latestUpdateVersion: string | null;
   onToggleZen: () => void;
   onOpenSearch: () => void;
   onOpenWallpaper: () => void;
+  onOpenChangelog: () => void;
 }
 
 const TitleBarInner: React.FC<Props> = ({
@@ -29,9 +32,11 @@ const TitleBarInner: React.FC<Props> = ({
   wallpapers,
   wallpaperSettings,
   zenMode,
+  latestUpdateVersion,
   onToggleZen,
   onOpenSearch,
   onOpenWallpaper,
+  onOpenChangelog,
 }) => {
   const [isMax, setIsMax] = useState(false);
 
@@ -107,6 +112,17 @@ const TitleBarInner: React.FC<Props> = ({
       )}
 
       <div className="titlebar-actions">
+        {latestUpdateVersion && (
+          <button
+            type="button"
+            className="we-pill update-pill"
+            onClick={onOpenChangelog}
+            title={`Actualizar a v${latestUpdateVersion} sin reinstalar`}
+          >
+            <ArrowUpCircle size={12} />
+            <span>Actualizar v{latestUpdateVersion}</span>
+          </button>
+        )}
         <button
           type="button"
           className="win-btn"

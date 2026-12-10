@@ -157,6 +157,7 @@ export interface LyricsResponse {
 }
 
 export interface BootstrapInfo {
+  current_version: string;
   media_server_port: number;
   settings: AppSettings;
   spotify_connected: boolean;
@@ -168,6 +169,43 @@ export interface BootstrapInfo {
   soloist_status: SoloistStatus;
 }
 
+export interface UnifiedLoginResult {
+  soloist_status: SoloistStatus;
+  spotify_connected: boolean;
+  spotify_user: string | null;
+  spotify_product: string | null;
+  oauth_redirect_uri: string;
+}
+
+export interface ChangelogEntry {
+  version: string;
+  tag: string;
+  title: string;
+  published_at: string | null;
+  body: string;
+  html_url: string | null;
+  is_current: boolean;
+}
+
+export interface UpdateStatusInfo {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  release_title: string | null;
+  release_notes: string | null;
+  published_at: string | null;
+  html_url: string | null;
+  asset_name: string | null;
+  asset_size_bytes: number;
+  changelog: ChangelogEntry[];
+}
+
+export interface UpdateProgressEvent {
+  stage: string;
+  percent: number;
+  message: string;
+}
+
 export type NavTab =
   | "home"
   | "now"
@@ -176,4 +214,5 @@ export type NavTab =
   | "lyrics"
   | "equalizer"
   | "wallpaper"
+  | "changelog"
   | "settings";
