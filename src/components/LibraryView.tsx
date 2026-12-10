@@ -32,7 +32,7 @@ interface Props {
   onOpenSettings: () => void;
 }
 
-export const LibraryView: React.FC<Props> = ({
+const LibraryViewInner: React.FC<Props> = ({
   spotifyConnected,
   playlists: propPlaylists,
   externalPlaylist,
@@ -319,7 +319,7 @@ export const LibraryView: React.FC<Props> = ({
             >
               <div className="playlist-cover">
                 {pl.cover_url ? (
-                  <img src={pl.cover_url} alt={pl.name} />
+                  <img src={pl.cover_url} loading="lazy" decoding="async" alt={pl.name} />
                 ) : (
                   <Music2 size={28} color="var(--ink-muted)" />
                 )}
@@ -360,3 +360,5 @@ export const LibraryView: React.FC<Props> = ({
     </div>
   );
 };
+
+export const LibraryView = React.memo(LibraryViewInner);

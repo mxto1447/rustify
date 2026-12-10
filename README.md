@@ -40,7 +40,7 @@ flowchart LR
 
 - **Interfaz:** React 18 y TypeScript, con Vite como servidor y empaquetador. Los componentes están en `src/components/`, los estilos en `src/styles/app.css` y el procesamiento de audio web en `src/audioEngine.ts`.
 - **Puente nativo:** `src/api.ts` encapsula las llamadas `invoke` de Tauri y los tipos compartidos están en `src/types.ts`.
-- **Backend:** Tauri 2 y Rust. `src-tauri/src/lib.rs` registra los comandos invocados por la interfaz; los módulos separados gestionan Spotify, audio, letras, archivos locales, Wallpaper Engine, captura de ventanas, SMTC y la configuración.
+- **Backend:** Tauri 2 y Rust. `src-tauri/src/lib.rs` registra los comandos invocados por la interfaz; los módulos separados gestionan Spotify, audio, letras, archivos locales, Wallpaper Engine, captura de ventanas, SMTC, optimización de memoria/CPU en Windows (`src-tauri/src/perf.rs`) y la configuración.
 - **Medios:** Rust usa un servidor HTTP local para servir fondos de video con soporte de solicitudes parciales (`206 Partial Content`). La integración de escenas y captura de ventanas usa APIs Win32.
 
 ## Requisitos para compilar

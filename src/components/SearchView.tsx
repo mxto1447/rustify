@@ -11,7 +11,7 @@ interface Props {
   onOpenSettings: () => void;
 }
 
-export const SearchView: React.FC<Props> = ({
+const SearchViewInner: React.FC<Props> = ({
   spotifyConnected,
   localTracks,
   onPlayTrack,
@@ -120,7 +120,7 @@ export const SearchView: React.FC<Props> = ({
                 <div className="track-idx">{idx + 1}</div>
                 <div className="track-art">
                   {tr.cover_url ? (
-                    <img src={tr.cover_url} alt={tr.title} />
+                    <img src={tr.cover_url} loading="lazy" decoding="async" alt={tr.title} />
                   ) : (
                     <Music2 size={18} color="var(--ink-muted)" />
                   )}
@@ -190,7 +190,7 @@ export const SearchView: React.FC<Props> = ({
               >
                 <div className="playlist-cover">
                   {pl.cover_url ? (
-                    <img src={pl.cover_url} alt={pl.name} />
+                    <img src={pl.cover_url} loading="lazy" decoding="async" alt={pl.name} />
                   ) : (
                     <Music2 size={28} color="var(--ink-muted)" />
                   )}
@@ -207,3 +207,5 @@ export const SearchView: React.FC<Props> = ({
     </div>
   );
 };
+
+export const SearchView = React.memo(SearchViewInner);

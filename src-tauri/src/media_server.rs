@@ -24,6 +24,14 @@ struct FileQuery {
     path: String,
 }
 
+#[derive(Deserialize, Default)]
+struct LiveFrameQuery {
+    blur: Option<u32>,
+    etag: Option<String>,
+}
+
+const STREAM_CHUNK_SIZE: usize = 32 * 1024; // 32 KB streaming chunks -> near-zero RAM footprint
+
 pub async fn start_media_server(state: MediaServerState) -> Result<u16, String> {
     let cors = CorsLayer::new()
         .allow_origin(Any)
@@ -52,23 +60,51 @@ pub async fn start_media_server(state: MediaServerState) -> Result<u16, String> 
     Ok(port)
 }
 
-async fn serve_live_frame() -> Response {
-    let frame = tokio::task::spawn_blocking(|| crate::live_capture::capture_wallpaper_jpeg(1120))
-        .await
-        .ok()
-        .flatten();
+async fn serve_live_frame(
+    Query(q): Query<LiveFrameQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !crate::perf::is_window_visible() {
+        return StatusCode::NO_CONTENT.into_response();
+    }
 
-    match frame {
-        Some(bytes) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "image/jpeg"),
-                (header::CACHE_CONTROL, "no-store, no-cache, must-revalidate"),
-            ],
-            bytes,
-        )
-            .into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
+    let blur = q.blur.unwrap_or(14);
+    let max_width = if blur >= 10 {
+        560
+    } else if blur >= 4 {
+        720
+    } else {
+        960
+    };
+    let if_none_match = q.etag.or_else(|| {
+        headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+    });
+
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::live_capture::capture_wallpaper_frame(max_width, if_none_match.as_deref())
+    })
+    .await
+    .unwrap_or(crate::live_capture::LiveFrameOutcome::Empty);
+
+    match outcome {
+        crate::live_capture::LiveFrameOutcome::Frame { bytes, etag } => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate")
+            .header(header::ETAG, etag)
+            .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "etag")
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        crate::live_capture::LiveFrameOutcome::Unchanged { etag } => Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag)
+            .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "etag")
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::NOT_MODIFIED.into_response()),
+        crate::live_capture::LiveFrameOutcome::Empty => StatusCode::NO_CONTENT.into_response(),
     }
 }
 
@@ -106,6 +142,27 @@ async fn serve_web_wallpaper_file(
     stream_file_with_range(&full_path, &headers).await
 }
 
+fn bounded_file_stream(file: File, remaining: u64) -> Body {
+    let stream = futures_util::stream::unfold(
+        (file, remaining, vec![0u8; STREAM_CHUNK_SIZE]),
+        |(mut file, mut rem, mut buf)| async move {
+            if rem == 0 {
+                return None;
+            }
+            let to_read = (rem as usize).min(buf.len());
+            match file.read(&mut buf[..to_read]).await {
+                Ok(0) | Err(_) => None,
+                Ok(n) => {
+                    rem = rem.saturating_sub(n as u64);
+                    let chunk = buf[..n].to_vec();
+                    Some((Ok::<Vec<u8>, std::io::Error>(chunk), (file, rem, buf)))
+                }
+            }
+        },
+    );
+    Body::from_stream(stream)
+}
+
 async fn stream_file_with_range(path: &Path, headers: &HeaderMap) -> Response {
     if !path.exists() || !path.is_file() {
         return StatusCode::NOT_FOUND.into_response();
@@ -128,7 +185,7 @@ async fn stream_file_with_range(path: &Path, headers: &HeaderMap) -> Response {
             let parts: Vec<&str> = spec.split('-').collect();
             if parts.len() == 2 {
                 let start: u64 = parts[0].parse().unwrap_or(0);
-                let max_chunk: u64 = 4 * 1024 * 1024; // 4 MB smooth streaming window
+                let max_chunk: u64 = 1024 * 1024; // 1 MB window streamed in 32 KB chunks
                 let requested_end: u64 = if parts[1].is_empty() {
                     (start + max_chunk).min(file_size.saturating_sub(1))
                 } else {
@@ -141,41 +198,31 @@ async fn stream_file_with_range(path: &Path, headers: &HeaderMap) -> Response {
                 if start < file_size && start <= requested_end {
                     let length = requested_end - start + 1;
                     if file.seek(std::io::SeekFrom::Start(start)).await.is_ok() {
-                        let mut buf = vec![0u8; length as usize];
-                        if file.read_exact(&mut buf).await.is_ok() {
-                            return Response::builder()
-                                .status(StatusCode::PARTIAL_CONTENT)
-                                .header(header::CONTENT_TYPE, mime)
-                                .header(header::ACCEPT_RANGES, "bytes")
-                                .header(header::CONTENT_LENGTH, length.to_string())
-                                .header(
-                                    header::CONTENT_RANGE,
-                                    format!("bytes {}-{}/{}", start, requested_end, file_size),
-                                )
-                                .header(header::CACHE_CONTROL, "public, max-age=3600")
-                                .body(Body::from(buf))
-                                .unwrap_or_else(|_| {
-                                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
-                                });
-                        }
+                        return Response::builder()
+                            .status(StatusCode::PARTIAL_CONTENT)
+                            .header(header::CONTENT_TYPE, mime)
+                            .header(header::ACCEPT_RANGES, "bytes")
+                            .header(header::CONTENT_LENGTH, length.to_string())
+                            .header(
+                                header::CONTENT_RANGE,
+                                format!("bytes {}-{}/{}", start, requested_end, file_size),
+                            )
+                            .header(header::CACHE_CONTROL, "public, max-age=3600")
+                            .body(bounded_file_stream(file, length))
+                            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
                     }
                 }
             }
         }
     }
 
-    // Full response for small files or initial range-less requests
-    let mut buf = Vec::new();
-    if file.read_to_end(&mut buf).await.is_err() {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    }
-
+    // Stream full response in 32 KB chunks instead of loading entire files into RAM
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, file_size.to_string())
         .header(header::CACHE_CONTROL, "public, max-age=3600")
-        .body(Body::from(buf))
+        .body(bounded_file_stream(file, file_size))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }

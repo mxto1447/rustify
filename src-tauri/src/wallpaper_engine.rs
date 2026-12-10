@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::RwLock;
 use std::time::SystemTime;
 
 #[cfg(windows)]
@@ -11,6 +12,8 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+static CACHED_WE_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 fn candidate_steam_roots() -> Vec<PathBuf> {
     let mut roots = vec![
@@ -48,12 +51,23 @@ fn candidate_steam_roots() -> Vec<PathBuf> {
 }
 
 pub fn find_wallpaper_engine_dir() -> Option<PathBuf> {
+    if let Ok(guard) = CACHED_WE_DIR.read() {
+        if let Some(ref dir) = *guard {
+            if dir.exists() {
+                return Some(dir.clone());
+            }
+        }
+    }
+
     for root in candidate_steam_roots() {
         let candidate = root.join("steamapps").join("common").join("wallpaper_engine");
         if candidate.join("config.json").exists()
             || candidate.join("wallpaper64.exe").exists()
             || candidate.join("wallpaper32.exe").exists()
         {
+            if let Ok(mut guard) = CACHED_WE_DIR.write() {
+                *guard = Some(candidate.clone());
+            }
             return Some(candidate);
         }
     }
@@ -95,34 +109,7 @@ pub fn find_wallpaper_engine_exe(we_dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn is_wallpaper_engine_running() -> bool {
-    #[cfg(windows)]
-    {
-        let output = Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq wallpaper64.exe", "/NH"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        if let Ok(out) = output {
-            let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
-            if s.contains("wallpaper64.exe") {
-                return true;
-            }
-        }
-        let output32 = Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq wallpaper32.exe", "/NH"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        if let Ok(out) = output32 {
-            let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
-            if s.contains("wallpaper32.exe") {
-                return true;
-            }
-        }
-        false
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    crate::perf::is_any_process_running(&["wallpaper64.exe", "wallpaper32.exe"])
 }
 
 pub fn config_modified_time() -> Option<SystemTime> {

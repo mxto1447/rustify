@@ -51,8 +51,8 @@ windows = { version = "0.58", features = [
 
 [profile.release]
 panic = "abort"
-codegen-units = 16
-lto = false
-incremental = true
-opt-level = 2
+codegen-units = 1
+lto = "thin"
+incremental = false
+opt-level = "s"
 strip = true

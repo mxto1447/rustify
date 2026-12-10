@@ -4,6 +4,21 @@ use reqwest::Client;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+static LYRICS_HTTP: OnceLock<Client> = OnceLock::new();
+
+fn lyrics_client() -> &'static Client {
+    LYRICS_HTTP.get_or_init(|| {
+        Client::builder()
+            .user_agent("Rustify/1.0 (Spotify Rust Client)")
+            .pool_max_idle_per_host(1)
+            .pool_idle_timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    })
+}
 
 fn cache_file_for(artist: &str, track: &str) -> std::path::PathBuf {
     let mut hasher = Sha256::new();
@@ -86,10 +101,7 @@ pub async fn fetch_lyrics(
         }
     }
 
-    let client = Client::builder()
-        .user_agent("Rustify/1.0 (Spotify Rust Client)")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = lyrics_client();
 
     // 1. Exact match on LRCLIB
     let mut url = format!(

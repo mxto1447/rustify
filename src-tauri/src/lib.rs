@@ -5,6 +5,7 @@ mod local_music;
 mod lyrics;
 mod media_server;
 mod models;
+pub mod perf;
 mod smtc;
 mod soloist;
 mod spotify_api;
@@ -29,7 +30,6 @@ pub struct AppState {
     pub spotify: Arc<SpotifyClient>,
     pub native_player: Arc<NativeAudioPlayer>,
     pub soloist: Arc<SoloistManager>,
-    pub wallpapers_cache: RwLock<Vec<WallpaperItem>>,
 }
 
 #[tauri::command]
@@ -147,15 +147,31 @@ async fn scan_wallpaper_engine(
 
     if let Ok(mut map) = state.media_state.wallpaper_folders.write() {
         map.clear();
+        map.reserve(items.len());
         for item in &items {
             map.insert(item.id.clone(), PathBuf::from(&item.folder_path));
         }
     }
-    if let Ok(mut cache) = state.wallpapers_cache.write() {
-        *cache = items.clone();
-    }
 
     Ok((status, items))
+}
+
+#[tauri::command]
+async fn set_ui_visibility(state: State<'_, AppState>, visible: bool) -> Result<(), String> {
+    perf::set_window_visible(visible);
+    if !visible {
+        live_capture::release_capture_buffers();
+        perf::set_eco_qos(true);
+        let audio_active =
+            state.soloist.is_actively_playing().await || state.native_player.is_playing().await;
+        let _ = tokio::task::spawn_blocking(move || {
+            perf::trim_working_set(true, audio_active);
+        })
+        .await;
+    } else {
+        perf::set_eco_qos(false);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -677,16 +693,50 @@ pub fn run() {
         spotify: Arc::new(SpotifyClient::new()),
         native_player: NativeAudioPlayer::new(),
         soloist: SoloistManager::new(),
-        wallpapers_cache: RwLock::new(Vec::new()),
     };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(app_state)
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::Focused(focused) => {
+                perf::set_window_focused(*focused);
+                if *focused {
+                    perf::set_eco_qos(false);
+                } else {
+                    perf::set_eco_qos(true);
+                    perf::trim_working_set(false, true);
+                }
+            }
+            tauri::WindowEvent::Resized(_) => {
+                if let Ok(minimized) = window.is_minimized() {
+                    let vis = !minimized;
+                    let prev = perf::is_window_visible();
+                    perf::set_window_visible(vis);
+                    if !vis && prev {
+                        live_capture::release_capture_buffers();
+                        perf::set_eco_qos(true);
+                        tauri::async_runtime::spawn_blocking(|| {
+                            perf::trim_working_set(true, true);
+                        });
+                    } else if vis && !prev {
+                        perf::set_eco_qos(false);
+                    }
+                }
+            }
+            _ => {}
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             let media_state_clone = media_state.clone();
+
+            let bridge_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let st = bridge_handle.state::<AppState>();
+                st.soloist.set_app_handle(bridge_handle.clone()).await;
+                st.native_player.set_app_handle(bridge_handle.clone()).await;
+            });
 
             tauri::async_runtime::spawn(async move {
                 if let Ok(port) = media_server::start_media_server(media_state_clone).await {
@@ -711,13 +761,47 @@ pub fn run() {
             let watch_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut last_mod = wallpaper_engine::config_modified_time();
+                let mut was_visible = true;
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
-                    let current = wallpaper_engine::config_modified_time();
-                    if current != last_mod && current.is_some() {
-                        last_mod = current;
-                        let _ = watch_handle.emit("wallpaper-engine-changed", ());
+                    tokio::time::sleep(std::time::Duration::from_millis(5000)).await;
+                    let vis = perf::is_window_visible();
+                    if !vis {
+                        was_visible = false;
+                        continue;
                     }
+                    let current = wallpaper_engine::config_modified_time();
+                    if (current != last_mod || !was_visible) && current.is_some() {
+                        if current != last_mod {
+                            last_mod = current;
+                            let _ = watch_handle.emit("wallpaper-engine-changed", ());
+                        }
+                    }
+                    was_visible = true;
+                }
+            });
+
+            // Reclaim cold startup/JIT working-set pages once settled, then keep footprint low when idle
+            let mem_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let (soloist, native) = {
+                    let st = mem_handle.state::<AppState>();
+                    (st.soloist.clone(), st.native_player.clone())
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
+                let active = soloist.is_actively_playing().await || native.is_playing().await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    perf::trim_working_set(true, active);
+                })
+                .await;
+
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let active = soloist.is_actively_playing().await || native.is_playing().await;
+                    let include_children = !perf::is_window_focused() || !perf::is_window_visible();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        perf::trim_working_set(include_children, active);
+                    })
+                    .await;
                 }
             });
 
@@ -726,6 +810,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_info,
             save_app_settings,
+            set_ui_visibility,
             scan_wallpaper_engine,
             apply_wallpaper_to_desktop,
             get_now_playing,

@@ -41,7 +41,7 @@ interface Props {
   onOpenEqualizer: () => void;
 }
 
-export const NowPlayingView: React.FC<Props> = ({
+const NowPlayingViewInner: React.FC<Props> = ({
   nowPlaying,
   displayProgressMs,
   lyrics,
@@ -75,60 +75,107 @@ export const NowPlayingView: React.FC<Props> = ({
     if (!ctx) return;
 
     let rafId = 0;
+    let lastDrawTs = 0;
     const barCount = 42;
+    let cssW = canvas.clientWidth || 1;
+    let cssH = canvas.clientHeight || 1;
 
-    const render = (ts: number) => {
-      const dpr = window.devicePixelRatio || 1;
-      const rect = canvas.getBoundingClientRect();
-      if (
-        canvas.width !== Math.floor(rect.width * dpr) ||
-        canvas.height !== Math.floor(rect.height * dpr)
-      ) {
-        canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-        canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    const syncSize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      cssW = Math.max(1, canvas.clientWidth);
+      cssH = Math.max(1, canvas.clientHeight);
+      const targetW = Math.max(1, Math.floor(cssW * dpr));
+      const targetH = Math.max(1, Math.floor(cssH * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
+    };
+    syncSize();
 
-      ctx.save();
-      ctx.scale(dpr, dpr);
-      ctx.clearRect(0, 0, rect.width, rect.height);
+    const drawFrame = (ts: number) => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
 
       const { r, g, b } = nowPlaying.accent_color;
-      const samples = audioEngine.sampleSpectrum(barCount, nowPlaying.is_playing, ts / 1000);
+      const samples = audioEngine.sampleSpectrumInto(
+        barCount,
+        nowPlaying.is_playing,
+        ts / 1000
+      );
 
       if (visualizerStyle === "wave") {
         ctx.beginPath();
-        const midY = rect.height / 2;
-        samples.forEach((v, i) => {
-          const x = (i / (barCount - 1)) * rect.width;
-          const amp = v * (rect.height * 0.4);
+        const midY = cssH / 2;
+        for (let i = 0; i < barCount; i++) {
+          const v = samples[i];
+          const x = (i / (barCount - 1)) * cssW;
+          const amp = v * (cssH * 0.4);
           const y = midY + Math.sin(i * 0.65 + ts / 340) * amp;
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
-        });
+        }
         ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.85)`;
         ctx.lineWidth = 2;
         ctx.stroke();
       } else {
         const gap = 4;
-        const barW = Math.max(2.5, (rect.width - gap * (barCount - 1)) / barCount);
-        const maxH = rect.height - 4;
+        const barW = Math.max(2.5, (cssW - gap * (barCount - 1)) / barCount);
+        const maxH = cssH - 4;
         for (let i = 0; i < barCount; i++) {
-          const h = Math.max(3, samples[i] * maxH);
+          const s = samples[i];
+          const h = Math.max(3, s * maxH);
           const x = i * (barW + gap);
-          const y = visualizerStyle === "halo" ? (rect.height - h) / 2 : rect.height - h;
-          ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${0.38 + samples[i] * 0.55})`;
+          const y = visualizerStyle === "halo" ? (cssH - h) / 2 : cssH - h;
+          ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${0.38 + s * 0.55})`;
           ctx.beginPath();
           ctx.roundRect(x, y, barW, h, 999);
           ctx.fill();
         }
       }
-
-      ctx.restore();
-      rafId = requestAnimationFrame(render);
     };
 
-    rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    const ro = new ResizeObserver(() => {
+      syncSize();
+      if (!nowPlaying.is_playing || document.hidden) {
+        drawFrame(performance.now());
+      }
+    });
+    ro.observe(canvas);
+
+    const loop = (ts: number) => {
+      if (!nowPlaying.is_playing || document.hidden) {
+        rafId = 0;
+        return;
+      }
+      if (ts - lastDrawTs >= 41) {
+        lastDrawTs = ts;
+        drawFrame(ts);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    const startOrStop = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (document.hidden) return;
+      drawFrame(performance.now());
+      if (nowPlaying.is_playing) {
+        rafId = requestAnimationFrame(loop);
+      }
+    };
+
+    startOrStop();
+    document.addEventListener("visibilitychange", startOrStop);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+      document.removeEventListener("visibilitychange", startOrStop);
+    };
   }, [visualizerStyle, nowPlaying.is_playing, nowPlaying.accent_color]);
 
   const activeIdx = (() => {
@@ -395,3 +442,5 @@ export const NowPlayingView: React.FC<Props> = ({
     </div>
   );
 };
+
+export const NowPlayingView = React.memo(NowPlayingViewInner);

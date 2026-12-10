@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use tauri::Emitter;
 use tokio::sync::Mutex;
 
 struct ActiveEngine {
@@ -47,6 +48,7 @@ pub struct NativeAudioPlayer {
     state: Arc<Mutex<PlaybackMemory>>,
     http: Client,
     accent_cache: Mutex<HashMap<String, RgbColor>>,
+    app_handle: Arc<Mutex<Option<tauri::AppHandle>>>,
 }
 
 impl NativeAudioPlayer {
@@ -54,12 +56,26 @@ impl NativeAudioPlayer {
         let mut mem = PlaybackMemory::default();
         mem.volume_percent = 80;
         mem.repeat_mode = "off".to_string();
+        let http = Client::builder()
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| Client::new());
         Arc::new(Self {
             engine: Mutex::new(None),
             state: Arc::new(Mutex::new(mem)),
-            http: Client::new(),
+            http,
             accent_cache: Mutex::new(HashMap::new()),
+            app_handle: Arc::new(Mutex::new(None)),
         })
+    }
+
+    pub async fn set_app_handle(&self, handle: tauri::AppHandle) {
+        *self.app_handle.lock().await = Some(handle);
+    }
+
+    pub async fn is_playing(&self) -> bool {
+        self.state.lock().await.is_playing
     }
 
     pub async fn is_connected(&self) -> bool {
@@ -190,7 +206,7 @@ impl NativeAudioPlayer {
         let mut player_cfg = PlayerConfig::default();
         player_cfg.bitrate = Bitrate::Bitrate320;
         player_cfg.gapless = true;
-        player_cfg.position_update_interval = Some(Duration::from_millis(450));
+        player_cfg.position_update_interval = Some(Duration::from_millis(2000));
 
         let audio_format = AudioFormat::default();
         let player = Player::new(
@@ -208,21 +224,28 @@ impl NativeAudioPlayer {
                 let Some(this) = self_weak.upgrade() else {
                     break;
                 };
+                let mut should_emit = false;
                 match ev {
                     PlayerEvent::Playing { position_ms, .. } => {
                         let mut st = this.state.lock().await;
                         st.is_playing = true;
                         st.progress_ms = position_ms as u64;
                         st.last_error = None;
+                        should_emit = true;
                     }
                     PlayerEvent::Paused { position_ms, .. } => {
                         let mut st = this.state.lock().await;
                         st.is_playing = false;
                         st.progress_ms = position_ms as u64;
+                        should_emit = true;
                     }
-                    PlayerEvent::PositionChanged { position_ms, .. }
-                    | PlayerEvent::PositionCorrection { position_ms, .. }
-                    | PlayerEvent::Seeked { position_ms, .. } => {
+                    PlayerEvent::Seeked { position_ms, .. }
+                    | PlayerEvent::PositionCorrection { position_ms, .. } => {
+                        let mut st = this.state.lock().await;
+                        st.progress_ms = position_ms as u64;
+                        should_emit = true;
+                    }
+                    PlayerEvent::PositionChanged { position_ms, .. } => {
                         let mut st = this.state.lock().await;
                         st.progress_ms = position_ms as u64;
                     }
@@ -231,6 +254,7 @@ impl NativeAudioPlayer {
                         if audio_item.duration_ms > 0 {
                             st.duration_ms = audio_item.duration_ms as u64;
                         }
+                        should_emit = true;
                     }
                     PlayerEvent::TimeToPreloadNextTrack { .. } => {
                         let next_uri = {
@@ -248,6 +272,7 @@ impl NativeAudioPlayer {
                     }
                     PlayerEvent::EndOfTrack { .. } => {
                         let _ = this.advance_after_end().await;
+                        should_emit = true;
                     }
                     PlayerEvent::Unavailable { .. } => {
                         let mut st = this.state.lock().await;
@@ -256,12 +281,19 @@ impl NativeAudioPlayer {
                                 .to_string(),
                         );
                         st.is_playing = false;
+                        should_emit = true;
                     }
                     PlayerEvent::Stopped { .. } => {
                         let mut st = this.state.lock().await;
                         st.is_playing = false;
+                        should_emit = true;
                     }
                     _ => {}
+                }
+                if should_emit {
+                    if let Some(ref h) = *this.app_handle.lock().await {
+                        let _ = h.emit("playback-updated", ());
+                    }
                 }
             }
         });

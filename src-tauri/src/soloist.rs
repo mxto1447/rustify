@@ -7,8 +7,10 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::Emitter;
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::{watch, Mutex, Notify};
@@ -102,7 +104,10 @@ pub struct SoloistManager {
     last_error: Arc<Mutex<Option<String>>>,
     http: Client,
     accent_cache: Mutex<HashMap<String, RgbColor>>,
+    app_handle: Arc<Mutex<Option<tauri::AppHandle>>>,
 }
+
+static CACHED_SOLOIST_EXE: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 fn data_dir() -> PathBuf {
     let dir = config::app_data_dir().join("soloist_data");
@@ -126,23 +131,8 @@ fn reclaim_orphan_soloist(d_dir: &Path) {
     let pid_file = d_dir.join("soloist.pid");
     if let Ok(raw) = std::fs::read_to_string(&pid_file) {
         if let Ok(pid) = raw.trim().parse::<u32>() {
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                if let Ok(out) = std::process::Command::new("tasklist")
-                    .args(["/FI", &format!("PID eq {}", pid), "/NH"])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output()
-                {
-                    let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-                    if text.contains("soloist.exe") {
-                        let _ = std::process::Command::new("taskkill")
-                            .args(["/PID", &pid.to_string(), "/F"])
-                            .creation_flags(CREATE_NO_WINDOW)
-                            .output();
-                        std::thread::sleep(Duration::from_millis(180));
-                    }
-                }
+            if crate::perf::terminate_pid_if_matches(pid, "soloist.exe") {
+                std::thread::sleep(Duration::from_millis(120));
             }
         }
     }
@@ -156,6 +146,14 @@ pub fn discover_soloist_exe(custom_path: &str) -> Option<PathBuf> {
         let p = PathBuf::from(trimmed);
         if p.is_file() {
             return Some(p);
+        }
+    }
+
+    if let Ok(guard) = CACHED_SOLOIST_EXE.read() {
+        if let Some(ref cached) = *guard {
+            if cached.is_file() {
+                return Some(cached.clone());
+            }
         }
     }
 
@@ -189,18 +187,27 @@ pub fn discover_soloist_exe(custom_path: &str) -> Option<PathBuf> {
     }
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
     if let Some((_, best)) = candidates.into_iter().next() {
+        if let Ok(mut guard) = CACHED_SOLOIST_EXE.write() {
+            *guard = Some(best.clone());
+        }
         return Some(best);
     }
 
     if let Some(local) = dirs::data_local_dir() {
         let local_bin = local.join("soloist").join("soloist.exe");
         if local_bin.is_file() {
+            if let Ok(mut guard) = CACHED_SOLOIST_EXE.write() {
+                *guard = Some(local_bin.clone());
+            }
             return Some(local_bin);
         }
     }
 
     let cfg_bin = config::app_data_dir().join("soloist").join("soloist.exe");
     if cfg_bin.is_file() {
+        if let Ok(mut guard) = CACHED_SOLOIST_EXE.write() {
+            *guard = Some(cfg_bin.clone());
+        }
         return Some(cfg_bin);
     }
 
@@ -208,6 +215,9 @@ pub fn discover_soloist_exe(custom_path: &str) -> Option<PathBuf> {
         for dir in std::env::split_paths(&paths) {
             let cand = dir.join("soloist.exe");
             if cand.is_file() {
+                if let Ok(mut guard) = CACHED_SOLOIST_EXE.write() {
+                    *guard = Some(cand.clone());
+                }
                 return Some(cand);
             }
         }
@@ -513,16 +523,59 @@ pub fn parse_soloist_playback_state(
     })
 }
 
+fn entity_small_cover(entity: &Value) -> Option<String> {
+    if let Some(arr) = entity
+        .pointer("/decorations/visual_identity/cover")
+        .and_then(|v| v.as_array())
+    {
+        let mut best: Option<(u32, String)> = None;
+        for img in arr {
+            if let Some(url) = img.get("url").and_then(|u| u.as_str()) {
+                let rank = match img.get("size").and_then(|s| s.as_str()) {
+                    Some("small") => 4,
+                    Some("default") => 3,
+                    Some("large") => 2,
+                    Some("xlarge") => 1,
+                    _ => 2,
+                };
+                if best.as_ref().map_or(true, |(r, _)| rank >= *r) {
+                    best = Some((rank, url.to_string()));
+                }
+            }
+        }
+        if let Some((_, url)) = best {
+            return Some(url);
+        }
+    }
+    entity_cover(entity)
+}
+
 impl SoloistManager {
     pub fn new() -> Arc<Self> {
+        let http = Client::builder()
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| Client::new());
         Arc::new(Self {
             runtime: Mutex::new(None),
             snapshot: Arc::new(Mutex::new(LiveSoloistSnapshot::default())),
             rpc_serial: Mutex::new(()),
             last_error: Arc::new(Mutex::new(None)),
-            http: Client::new(),
+            http,
             accent_cache: Mutex::new(HashMap::new()),
+            app_handle: Arc::new(Mutex::new(None)),
         })
+    }
+
+    pub async fn set_app_handle(&self, handle: tauri::AppHandle) {
+        *self.app_handle.lock().await = Some(handle);
+    }
+
+    async fn emit_event(slot: &Mutex<Option<tauri::AppHandle>>, event: &str) {
+        if let Some(ref handle) = *slot.lock().await {
+            let _ = handle.emit(event, ());
+        }
     }
 
     pub async fn download_official_build(&self) -> Result<PathBuf, String> {
@@ -700,7 +753,7 @@ impl SoloistManager {
             "--ws",
             "127.0.0.1:0",
             "--cache-size",
-            "512",
+            "128",
             "--verbose",
         ])
         .arg("--data-dir")
@@ -727,13 +780,21 @@ impl SoloistManager {
         }
 
         let listening = Arc::new(Notify::new());
+        let startup_done = Arc::new(AtomicBool::new(false));
         if let Some(stdout) = child.stdout.take() {
             let listen_clone = listening.clone();
             let snap_clone = self.snapshot.clone();
+            let app_slot = self.app_handle.clone();
             tokio::spawn(async move {
                 let mut lines = tokio::io::BufReader::new(stdout).lines();
                 let mut pending_codec: Option<String> = None;
                 while let Ok(Some(raw_line)) = lines.next_line().await {
+                    if !raw_line.contains("listening on")
+                        && !raw_line.contains("codec:")
+                        && !raw_line.contains("sample rate:")
+                    {
+                        continue;
+                    }
                     let clean = strip_ansi(&raw_line);
                     if clean.contains("websocket server listening on ") {
                         listen_clone.notify_one();
@@ -750,6 +811,8 @@ impl SoloistManager {
                                 format!("{} · {}", c, rate)
                             };
                             snap_clone.lock().await.stream_quality = Some(label);
+                            Self::emit_event(&app_slot, "soloist-updated").await;
+                            Self::emit_event(&app_slot, "playback-updated").await;
                         }
                     }
                 }
@@ -760,9 +823,13 @@ impl SoloistManager {
         if let Some(stderr) = child.stderr.take() {
             let err_buf = stderr_lines.clone();
             let listen_clone = listening.clone();
+            let done_flag = startup_done.clone();
             tokio::spawn(async move {
                 let mut lines = tokio::io::BufReader::new(stderr).lines();
                 while let Ok(Some(raw_line)) = lines.next_line().await {
+                    if done_flag.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     let clean = strip_ansi(&raw_line);
                     if clean.contains("websocket server listening on ") {
                         listen_clone.notify_one();
@@ -822,11 +889,15 @@ impl SoloistManager {
             }
         };
 
+        startup_done.store(true, Ordering::Relaxed);
+        stderr_lines.lock().await.clear();
+
         // Read initial auth_state & playback_state over WebSocket
         let initial_socket = ws_connect(ws_port).await?;
         let (stop_tx, mut stop_rx) = watch::channel(false);
 
         let snap_for_loop = self.snapshot.clone();
+        let app_for_loop = self.app_handle.clone();
         tokio::spawn(async move {
             let mut sock = initial_socket;
             let _ = ws_send_command(&mut sock, json!({"command": "get_auth_state"})).await;
@@ -841,16 +912,28 @@ impl SoloistManager {
                                 let kind = val["type"].as_str().unwrap_or_default();
                                 if kind == "auth_state" {
                                     let logged = val["logged_in"].as_bool().unwrap_or(false);
-                                    snap_for_loop.lock().await.paired = logged;
+                                    let prev = {
+                                        let mut st = snap_for_loop.lock().await;
+                                        let prev = st.paired;
+                                        st.paired = logged;
+                                        prev
+                                    };
                                     if logged {
                                         let _ = ws_send_command(&mut sock, json!({"command": "get_state"})).await;
                                     }
-                                } else if kind == "playback_state" {
-                                    let mut st = snap_for_loop.lock().await;
-                                    if let Some(act) = val["is_active"].as_bool() {
-                                        st.is_active = act;
+                                    if prev != logged {
+                                        Self::emit_event(&app_for_loop, "soloist-updated").await;
+                                        Self::emit_event(&app_for_loop, "playback-updated").await;
                                     }
-                                    st.last_state_json = Some(val);
+                                } else if kind == "playback_state" {
+                                    {
+                                        let mut st = snap_for_loop.lock().await;
+                                        if let Some(act) = val["is_active"].as_bool() {
+                                            st.is_active = act;
+                                        }
+                                        st.last_state_json = Some(val);
+                                    }
+                                    Self::emit_event(&app_for_loop, "playback-updated").await;
                                 } else if matches!(
                                     kind,
                                     "track_changed"
@@ -866,6 +949,7 @@ impl SoloistManager {
                             }
                             Err(_) => {
                                 snap_for_loop.lock().await.paired = false;
+                                Self::emit_event(&app_for_loop, "soloist-updated").await;
                                 tokio::time::sleep(Duration::from_millis(500)).await;
                                 if *stop_rx.borrow() {
                                     break;
@@ -1055,28 +1139,52 @@ impl SoloistManager {
             _ => RgbColor::default(),
         };
         let mut cache = self.accent_cache.lock().await;
-        if cache.len() > 64 {
+        if cache.len() > 32 {
             cache.clear();
         }
         cache.insert(url.to_string(), color.clone());
         color
     }
 
+    pub async fn is_actively_playing(&self) -> bool {
+        if self.active_port().await.is_err() {
+            return false;
+        }
+        let snap = self.snapshot.lock().await;
+        snap.paired
+            && snap.is_active
+            && snap
+                .last_state_json
+                .as_ref()
+                .and_then(|s| s["status"].as_str())
+                == Some("playing")
+    }
+
     pub async fn get_now_playing(&self) -> Option<NowPlayingState> {
         let port = self.active_port().await.ok()?;
-        let paired = self.snapshot.lock().await.paired;
+        let (paired, cached_state, quality) = {
+            let snap = self.snapshot.lock().await;
+            (
+                snap.paired,
+                snap.last_state_json.clone(),
+                snap.stream_quality.clone(),
+            )
+        };
         if !paired {
             return None;
         }
 
-        let state = match ws_rpc_on_port(
-            port,
-            json!({"command": "get_state"}),
-            Some("playback_state"),
-        )
-        .await
-        {
-            Ok(val) => {
+        // Fast path: read live push state maintained by the persistent WebSocket (zero TCP/WS overhead!)
+        let state = match cached_state {
+            Some(val) => val,
+            None => {
+                let val = ws_rpc_on_port(
+                    port,
+                    json!({"command": "get_state"}),
+                    Some("playback_state"),
+                )
+                .await
+                .ok()?;
                 let mut snap = self.snapshot.lock().await;
                 if let Some(act) = val["is_active"].as_bool() {
                     snap.is_active = act;
@@ -1084,16 +1192,14 @@ impl SoloistManager {
                 snap.last_state_json = Some(val.clone());
                 val
             }
-            Err(_) => self.snapshot.lock().await.last_state_json.clone()?,
         };
 
-        let cover_url = entity_cover(&state["item"]);
-        let accent = if let Some(ref url) = cover_url {
+        let small_cover_url = entity_small_cover(&state["item"]);
+        let accent = if let Some(ref url) = small_cover_url {
             self.accent_for_url(url).await
         } else {
             RgbColor::default()
         };
-        let quality = self.snapshot.lock().await.stream_quality.clone();
         parse_soloist_playback_state(&state, accent, quality.as_deref())
     }
 }

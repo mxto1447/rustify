@@ -66,9 +66,14 @@ pub struct SpotifyClient {
 
 impl SpotifyClient {
     pub fn new() -> Self {
+        let http = Client::builder()
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| Client::new());
         // Soloist doesn't expose an account ID to validate a previous user's library token.
         Self {
-            http: Client::new(),
+            http,
             tokens: Mutex::new(None),
             accent_cache: Mutex::new(HashMap::new()),
             last_player_poll: Mutex::new(None),

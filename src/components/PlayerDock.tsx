@@ -46,7 +46,7 @@ interface Props {
   onOpenFullscreen: () => void;
 }
 
-export const PlayerDock: React.FC<Props> = ({
+const PlayerDockInner: React.FC<Props> = ({
   nowPlaying,
   displayProgressMs,
   lyricsActive,
@@ -300,3 +300,5 @@ export const PlayerDock: React.FC<Props> = ({
     </footer>
   );
 };
+
+export const PlayerDock = React.memo(PlayerDockInner);

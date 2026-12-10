@@ -16,13 +16,27 @@ class LocalAudioEngine {
   private filters: BiquadFilterNode[] = [];
   private analyser: AnalyserNode | null = null;
   private freqData: Uint8Array<ArrayBuffer> | null = null;
+  private spectrumBuf = new Float32Array(64);
   private eqEnabled = false;
   private bands = new Array(10).fill(0);
+  private stateListener: (() => void) | null = null;
 
   constructor() {
     this.audio = new Audio();
     this.audio.crossOrigin = "anonymous";
     this.audio.preload = "metadata";
+    this.audio.addEventListener("play", () => {
+      this.stateListener?.();
+    });
+    this.audio.addEventListener("pause", () => {
+      if (this.ctx && this.ctx.state === "running") {
+        void this.ctx.suspend().catch(() => {});
+      }
+      this.stateListener?.();
+    });
+    this.audio.addEventListener("loadedmetadata", () => {
+      this.stateListener?.();
+    });
   }
 
   private ensureContext() {
@@ -74,7 +88,12 @@ class LocalAudioEngine {
   }
 
   pause() {
-    this.audio.pause();
+    if (!this.audio.paused) {
+      this.audio.pause();
+    }
+    if (this.ctx && this.ctx.state === "running") {
+      void this.ctx.suspend().catch(() => {});
+    }
   }
 
   seek(ms: number) {
@@ -108,40 +127,62 @@ class LocalAudioEngine {
   }
 
   onEnded(cb: () => void) {
-    this.audio.onended = cb;
+    this.audio.onended = () => {
+      if (this.ctx && this.ctx.state === "running") {
+        void this.ctx.suspend().catch(() => {});
+      }
+      cb();
+    };
+  }
+
+  onStateChange(cb: (() => void) | null) {
+    this.stateListener = cb;
   }
 
   /**
-   * Returns 36 normalized bar amplitudes [0..1].
-   * Uses real Web Audio FFT when playing local audio, or soft harmonic animation when mirroring Spotify desktop.
+   * Zero-allocation spectrum sampler writing into a reusable Float32Array.
    */
-  sampleSpectrum(barCount: number, isExternalPlaying: boolean, nowSec: number): number[] {
+  sampleSpectrumInto(barCount: number, isExternalPlaying: boolean, nowSec: number): Float32Array {
+    if (this.spectrumBuf.length < barCount) {
+      this.spectrumBuf = new Float32Array(barCount);
+    }
+    const out = this.spectrumBuf;
+
     if (this.analyser && this.freqData && this.isPlaying()) {
       this.analyser.getByteFrequencyData(this.freqData);
-      const out: number[] = [];
       const bins = this.freqData.length;
       for (let i = 0; i < barCount; i++) {
         const idx = Math.min(bins - 1, Math.floor((i / barCount) * (bins * 0.78)));
-        out.push(this.freqData[idx] / 255);
+        out[i] = this.freqData[idx] / 255;
       }
       return out;
     }
 
-    const out: number[] = [];
-    for (let i = 0; i < barCount; i++) {
-      if (!isExternalPlaying) {
-        out.push(0.06);
-        continue;
+    if (!isExternalPlaying) {
+      for (let i = 0; i < barCount; i++) {
+        out[i] = 0.06;
       }
+      return out;
+    }
+
+    for (let i = 0; i < barCount; i++) {
       const norm = i / barCount;
       const envelope = Math.sin(norm * Math.PI);
       const wave1 = Math.sin(nowSec * 3.1 + i * 0.42) * 0.5 + 0.5;
       const wave2 = Math.cos(nowSec * 5.2 - i * 0.27) * 0.5 + 0.5;
       const pulse = Math.sin(nowSec * 1.9 + i * 0.14) * 0.5 + 0.5;
       const val = (0.14 + (wave1 * 0.45 + wave2 * 0.35 + pulse * 0.2) * 0.72) * (0.35 + envelope * 0.65);
-      out.push(Math.min(0.95, Math.max(0.08, val)));
+      out[i] = Math.min(0.95, Math.max(0.08, val));
     }
     return out;
+  }
+
+  /**
+   * Returns normalized bar amplitudes [0..1].
+   */
+  sampleSpectrum(barCount: number, isExternalPlaying: boolean, nowSec: number): number[] {
+    const view = this.sampleSpectrumInto(barCount, isExternalPlaying, nowSec);
+    return Array.from(view.subarray(0, barCount));
   }
 }
 

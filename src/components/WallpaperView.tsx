@@ -28,7 +28,7 @@ interface Props {
   onApplyToDesktop: (item: WallpaperItem) => void;
 }
 
-export const WallpaperView: React.FC<Props> = ({
+const WallpaperViewInner: React.FC<Props> = ({
   mediaPort,
   weStatus,
   wallpapers,
@@ -350,7 +350,7 @@ export const WallpaperView: React.FC<Props> = ({
                   }
                 >
                   {thumb ? (
-                    <img src={thumb} alt={item.title} loading="lazy" />
+                    <img src={thumb} alt={item.title} loading="lazy" decoding="async" />
                   ) : (
                     <div
                       style={{
@@ -405,3 +405,5 @@ export const WallpaperView: React.FC<Props> = ({
     </div>
   );
 };
+
+export const WallpaperView = React.memo(WallpaperViewInner);

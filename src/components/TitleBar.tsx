@@ -24,7 +24,7 @@ interface Props {
   onOpenWallpaper: () => void;
 }
 
-export const TitleBar: React.FC<Props> = ({
+const TitleBarInner: React.FC<Props> = ({
   weStatus,
   wallpapers,
   wallpaperSettings,
@@ -129,3 +129,5 @@ export const TitleBar: React.FC<Props> = ({
     </header>
   );
 };
+
+export const TitleBar = React.memo(TitleBarInner);

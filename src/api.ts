@@ -169,6 +169,8 @@ export const api = {
     })),
   saveSettings: (settings: AppSettings) =>
     safeInvoke<void>("save_app_settings", { settings }),
+  setUiVisibility: (visible: boolean) =>
+    safeInvoke<void>("set_ui_visibility", { visible }),
   scanWallpaperEngine: () =>
     safeInvoke<[WallpaperEngineStatus, WallpaperItem[]]>(
       "scan_wallpaper_engine",
@@ -394,9 +396,15 @@ export function webWallpaperUrl(port: number, item: WallpaperItem): string {
   return `http://127.0.0.1:${port}/web-wallpaper/${encodeURIComponent(item.id)}/${rel}`;
 }
 
-export function liveWallpaperFrameUrl(port: number, nonce: number): string {
+export function liveWallpaperFrameUrl(
+  port: number,
+  nonce: number,
+  blurPx = 14,
+  etag?: string | null
+): string {
   if (!port) return "";
-  return `http://127.0.0.1:${port}/live-wallpaper/frame?t=${nonce}`;
+  const base = `http://127.0.0.1:${port}/live-wallpaper/frame?t=${nonce}&blur=${Math.round(blurPx)}`;
+  return etag ? `${base}&etag=${encodeURIComponent(etag)}` : base;
 }
 
 export function formatMs(ms: number): string {

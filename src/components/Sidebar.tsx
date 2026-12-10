@@ -28,7 +28,7 @@ interface Props {
   onToggleCollapse: () => void;
 }
 
-export const Sidebar: React.FC<Props> = ({
+const SidebarInner: React.FC<Props> = ({
   activeTab,
   collapsed,
   wallpaperCount,
@@ -100,7 +100,7 @@ export const Sidebar: React.FC<Props> = ({
                 >
                   <div className="sidebar-pl-thumb">
                     {pl.cover_url ? (
-                      <img src={pl.cover_url} alt="" />
+                      <img src={pl.cover_url} loading="lazy" decoding="async" alt="" />
                     ) : (
                       <Music2 size={12} color="var(--ink-muted)" />
                     )}
@@ -163,3 +163,5 @@ export const Sidebar: React.FC<Props> = ({
     </aside>
   );
 };
+
+export const Sidebar = React.memo(SidebarInner);

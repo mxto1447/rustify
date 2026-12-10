@@ -7,16 +7,20 @@ interface Props {
   settings: WallpaperSettings;
   weStatus: WallpaperEngineStatus | null;
   wallpapers: WallpaperItem[];
+  paused?: boolean;
 }
 
-export const BackgroundLayer: React.FC<Props> = ({
+const BackgroundLayerInner: React.FC<Props> = ({
   mediaPort,
   settings,
   weStatus,
   wallpapers,
+  paused = false,
 }) => {
   const [liveSrc, setLiveSrc] = useState<string | null>(null);
   const activeUrlRef = useRef<string | null>(null);
+  const lastEtagRef = useRef<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   // Determine which WallpaperItem is currently active for the background
   const resolvedWallpaper: WallpaperItem | null = (() => {
@@ -37,38 +41,67 @@ export const BackgroundLayer: React.FC<Props> = ({
     return null;
   })();
 
+  // Pause HTML5 background video decoding completely when window is hidden or occluded
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (paused) {
+      if (!vid.paused) vid.pause();
+    } else if (vid.paused) {
+      void vid.play().catch(() => {});
+    }
+  }, [paused, settings.mode, settings.custom_file_path, resolvedWallpaper?.id]);
+
   const shouldPollLiveScene =
+    !paused &&
     mediaPort > 0 &&
     settings.mode === "sync_wallpaper_engine" &&
     settings.prefer_live_capture_for_scenes &&
     weStatus?.running &&
     resolvedWallpaper?.wallpaper_type === "scene";
 
-  // Smooth double-buffered live capture for Wallpaper Engine 3D/2D Scene wallpapers
+  // Adaptive ETag-aware live capture for Wallpaper Engine 3D/2D Scene wallpapers
   useEffect(() => {
     if (!shouldPollLiveScene) {
+      if (paused) {
+        // Keep last frame still while hidden, zero polling
+        return;
+      }
       if (activeUrlRef.current) {
         URL.revokeObjectURL(activeUrlRef.current);
         activeUrlRef.current = null;
       }
+      lastEtagRef.current = null;
       setLiveSrc(null);
       return;
     }
 
     let cancelled = false;
     let consecutiveBlank = 0;
+    let consecutiveStatic = 0;
     let timer: number | null = null;
 
     const tick = async () => {
       if (cancelled) return;
       try {
-        const resp = await fetch(liveWallpaperFrameUrl(mediaPort, Date.now()), {
-          cache: "no-store",
-        });
+        const resp = await fetch(
+          liveWallpaperFrameUrl(
+            mediaPort,
+            Date.now(),
+            settings.blur_px,
+            lastEtagRef.current
+          ),
+          {
+            cache: "no-store",
+          }
+        );
         if (!cancelled && resp.status === 200) {
+          const etag = resp.headers.get("etag");
+          if (etag) lastEtagRef.current = etag;
           const blob = await resp.blob();
           if (!cancelled && blob.size > 1000) {
             consecutiveBlank = 0;
+            consecutiveStatic = 0;
             const url = URL.createObjectURL(blob);
             if (activeUrlRef.current) {
               URL.revokeObjectURL(activeUrlRef.current);
@@ -76,6 +109,9 @@ export const BackgroundLayer: React.FC<Props> = ({
             activeUrlRef.current = url;
             setLiveSrc(url);
           }
+        } else if (resp.status === 304) {
+          consecutiveBlank = 0;
+          consecutiveStatic = Math.min(10, consecutiveStatic + 1);
         } else if (resp.status === 204) {
           consecutiveBlank += 1;
           if (consecutiveBlank >= 4) {
@@ -87,23 +123,34 @@ export const BackgroundLayer: React.FC<Props> = ({
       }
 
       if (!cancelled) {
-        // 12 FPS when live capturing cleanly; slow probe (2.5s) if WE is paused
-        const delay = consecutiveBlank >= 4 ? 2500 : 85;
+        const delay =
+          consecutiveBlank >= 4
+            ? 3000
+            : consecutiveStatic >= 4
+              ? 1200
+              : settings.blur_px >= 8
+                ? 250
+                : 165;
         timer = window.setTimeout(tick, delay);
       }
     };
 
-    tick();
+    void tick();
 
     return () => {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [shouldPollLiveScene, paused, mediaPort, settings.blur_px]);
+
+  useEffect(() => {
+    return () => {
       if (activeUrlRef.current) {
         URL.revokeObjectURL(activeUrlRef.current);
         activeUrlRef.current = null;
       }
     };
-  }, [shouldPollLiveScene, mediaPort]);
+  }, []);
 
   const blurStyle: React.CSSProperties = {
     filter: settings.blur_px > 0 ? `blur(${settings.blur_px}px)` : "none",
@@ -120,10 +167,11 @@ export const BackgroundLayer: React.FC<Props> = ({
         return (
           <div className="bg-media-wrap" style={blurStyle}>
             <video
+              ref={videoRef}
               key={url}
               className="bg-video"
               src={url}
-              autoPlay
+              autoPlay={!paused}
               loop
               muted
               playsInline
@@ -136,7 +184,7 @@ export const BackgroundLayer: React.FC<Props> = ({
           className={`bg-media-wrap ${settings.subtle_motion ? "motion-active" : ""}`}
           style={blurStyle}
         >
-          <img className="bg-image" src={url} alt="" />
+          <img className="bg-image" src={url} decoding="async" alt="" />
         </div>
       );
     }
@@ -151,10 +199,11 @@ export const BackgroundLayer: React.FC<Props> = ({
       return (
         <div className="bg-media-wrap" style={blurStyle}>
           <video
+            ref={videoRef}
             key={videoUrl}
             className="bg-video"
             src={videoUrl}
-            autoPlay
+            autoPlay={!paused}
             loop
             muted
             playsInline
@@ -163,8 +212,11 @@ export const BackgroundLayer: React.FC<Props> = ({
       );
     }
 
-    // Native Web Wallpaper (HTML/JS/Canvas)
+    // Native Web Wallpaper (HTML/JS/Canvas) — unmounted when hidden to drop iframe CPU/RAM to 0
     if (resolvedWallpaper.wallpaper_type === "web") {
+      if (paused) {
+        return <div className="bg-ambient-mesh" />;
+      }
       const iframeUrl = webWallpaperUrl(mediaPort, resolvedWallpaper);
       return (
         <div className="bg-media-wrap" style={blurStyle}>
@@ -190,7 +242,7 @@ export const BackgroundLayer: React.FC<Props> = ({
         style={blurStyle}
       >
         {previewUrl ? (
-          <img className="bg-image" src={previewUrl} alt={resolvedWallpaper.title} />
+          <img className="bg-image" src={previewUrl} decoding="async" alt={resolvedWallpaper.title} />
         ) : (
           <div className="bg-ambient-mesh" />
         )}
@@ -198,6 +250,7 @@ export const BackgroundLayer: React.FC<Props> = ({
           <img
             className="bg-image"
             src={liveSrc}
+            decoding="async"
             alt="Wallpaper Engine Live"
             style={{ position: "absolute", inset: 0 }}
           />
@@ -223,3 +276,5 @@ export const BackgroundLayer: React.FC<Props> = ({
     </div>
   );
 };
+
+export const BackgroundLayer = React.memo(BackgroundLayerInner);

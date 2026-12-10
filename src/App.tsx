@@ -106,6 +106,9 @@ export default function App() {
 
   const [nowPlaying, setNowPlaying] = useState<NowPlayingState>(DEFAULT_NOW_PLAYING);
   const [displayProgressMs, setDisplayProgressMs] = useState(0);
+  const [isVisible, setIsVisible] = useState(() =>
+    typeof document !== "undefined" ? !document.hidden : true
+  );
 
   const [localTracks, setLocalTracks] = useState<TrackInfo[]>([]);
   const [localActiveTrack, setLocalActiveTrack] = useState<TrackInfo | null>(null);
@@ -203,10 +206,101 @@ export default function App() {
     }
   }, []);
 
-  // Bootstrap app & subscribe to native Rust events
+  const soloistPairedRef = useRef(false);
+  soloistPairedRef.current = Boolean(soloistStatus?.paired);
+  const localActiveTrackRef = useRef<TrackInfo | null>(null);
+  localActiveTrackRef.current = localActiveTrack;
+  const localVolumeRef = useRef(localVolume);
+  localVolumeRef.current = localVolume;
+
+  const syncSoloistStatus = useCallback(async () => {
+    try {
+      const st = await api.soloistStatus();
+      const wasPaired = soloistPairedRef.current;
+      setSoloistStatus(st);
+      if (wasPaired && !hasSpotifySession(st)) {
+        setSpotifyConnected(false);
+        setSpotifyUser(null);
+        setSpotifyProduct(null);
+        void api.spotifyLogout().catch((e) => showToast(String(e)));
+      }
+      if (st.paired && !wasPaired) {
+        showToast("Spotify Soloist vinculado y listo");
+      }
+    } catch {
+      setSoloistStatus(null);
+    }
+  }, [showToast]);
+
+  const syncNowPlaying = useCallback(async () => {
+    const locTrack = localActiveTrackRef.current;
+    if (locTrack && audioEngine.isPlaying()) {
+      const prog = audioEngine.getProgressMs();
+      const dur = audioEngine.getDurationMs();
+      setNowPlaying({
+        is_playing: true,
+        source: "local",
+        track: { ...locTrack, duration_ms: dur },
+        progress_ms: prog,
+        duration_ms: dur,
+        volume_percent: localVolumeRef.current,
+        shuffle: false,
+        repeat_mode: "off",
+        is_liked: false,
+        device_name: "Rustify Audio Local",
+        accent_color: { r: 96, g: 165, b: 250 },
+        smtc_app_name: null,
+      });
+      setDisplayProgressMs(prog);
+      return;
+    }
+
+    try {
+      const st = await api.getNowPlaying();
+      if (st.track || !locTrack) {
+        setNowPlaying(st);
+        setDisplayProgressMs(st.progress_ms);
+      } else if (locTrack) {
+        setNowPlaying((prev) => ({
+          ...prev,
+          is_playing: false,
+          progress_ms: audioEngine.getProgressMs(),
+          duration_ms: audioEngine.getDurationMs(),
+        }));
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  // Track window visibility & notify native Rust memory/EcoQoS controller
+  useEffect(() => {
+    const onVis = () => {
+      const vis = !document.hidden;
+      setIsVisible(vis);
+      void api.setUiVisibility(vis);
+      if (vis && soloistPairedRef.current) {
+        void syncSoloistStatus();
+        void syncNowPlaying();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [syncSoloistStatus, syncNowPlaying]);
+
+  // Freeze CSS background animations when hidden or playback is idle (0% GPU/CPU at rest)
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("app-hidden", !isVisible);
+    root.classList.toggle("app-idle", !isVisible || !nowPlaying.is_playing);
+  }, [isVisible, nowPlaying.is_playing]);
+
+  // Bootstrap app & subscribe to native Rust push events
   useEffect(() => {
     let unlistenPort: (() => void) | null = null;
     let unlistenWe: (() => void) | null = null;
+    let unlistenSoloist: (() => void) | null = null;
+    let unlistenPlayback: (() => void) | null = null;
 
     const init = async () => {
       try {
@@ -220,7 +314,6 @@ export default function App() {
         setRedirectUri(info.oauth_redirect_uri);
         setSoloistStatus(info.soloist_status);
         audioEngine.setEq(info.settings.eq_enabled, info.settings.eq_bands);
-
       } catch {
         // ignore
       } finally {
@@ -234,6 +327,12 @@ export default function App() {
         unlistenWe = await listen("wallpaper-engine-changed", () => {
           void rescanWallpapers();
         });
+        unlistenSoloist = await listen("soloist-updated", () => {
+          void syncSoloistStatus();
+        });
+        unlistenPlayback = await listen("playback-updated", () => {
+          void syncNowPlaying();
+        });
       }
 
       await rescanWallpapers();
@@ -244,8 +343,10 @@ export default function App() {
     return () => {
       unlistenPort?.();
       unlistenWe?.();
+      unlistenSoloist?.();
+      unlistenPlayback?.();
     };
-  }, [rescanWallpapers, rescanLocalMusic]);
+  }, [rescanWallpapers, rescanLocalMusic, syncSoloistStatus, syncNowPlaying]);
 
   // Load playlists & home shelves whenever Spotify connects
   useEffect(() => {
@@ -262,34 +363,15 @@ export default function App() {
     return () => { active = false; };
   }, [spotifyConnected, soloistStatus?.paired, refreshLibraryData]);
 
-  // Keep the access gate current even after the initial pairing.
+  // Only poll Soloist status while actively waiting for initial Spotify Connect pairing
   useEffect(() => {
-    if (!bootstrapped) return;
-    let active = true;
-    let pending = false;
+    if (!bootstrapped || !isVisible) return;
+    if (!soloistStatus?.running || soloistStatus.paired) return;
     const id = window.setInterval(() => {
-      if (pending) return;
-      pending = true;
-      void api
-        .soloistStatus()
-        .then((st) => {
-          if (!active) return;
-          setSoloistStatus(st);
-          if (soloistStatus?.paired && !hasSpotifySession(st)) {
-            setSpotifyConnected(false);
-            setSpotifyUser(null);
-            setSpotifyProduct(null);
-            void api.spotifyLogout().catch(e => showToast(String(e)));
-          }
-          if (st.paired && !soloistStatus?.paired) {
-            showToast("Spotify Soloist vinculado y listo");
-          }
-        })
-        .catch(() => { if (active) setSoloistStatus(null); })
-        .finally(() => { pending = false; });
-    }, 2500);
-    return () => { active = false; window.clearInterval(id); };
-  }, [bootstrapped, soloistStatus?.paired, showToast]);
+      void syncSoloistStatus();
+    }, 3500);
+    return () => window.clearInterval(id);
+  }, [bootstrapped, isVisible, soloistStatus?.running, soloistStatus?.paired, syncSoloistStatus]);
 
   // Update dynamic CSS accent color tokens from active track cover art
   useEffect(() => {
@@ -300,80 +382,71 @@ export default function App() {
     root.style.setProperty("--accent-b", String(b));
   }, [nowPlaying.accent_color]);
 
-  // Unified Now Playing poll
+  // Event-driven Now Playing sync (0 polling when hidden, local, or Soloist paused)
   useEffect(() => {
     if (!soloistStatus?.running || !soloistStatus.paired) {
       audioEngine.pause();
       return;
     }
-    let cancelled = false;
 
-    const poll = async () => {
-      if (localActiveTrack && audioEngine.isPlaying()) {
-        if (!cancelled) {
-          const prog = audioEngine.getProgressMs();
-          const dur = audioEngine.getDurationMs();
-          setNowPlaying({
-            is_playing: true,
-            source: "local",
-            track: { ...localActiveTrack, duration_ms: dur },
-            progress_ms: prog,
-            duration_ms: dur,
-            volume_percent: localVolume,
-            shuffle: false,
-            repeat_mode: "off",
-            is_liked: false,
-            device_name: "Rustify Audio Local",
-            accent_color: { r: 96, g: 165, b: 250 },
-            smtc_app_name: null,
-          });
-          setDisplayProgressMs(prog);
-        }
-        return;
-      }
+    audioEngine.onStateChange(() => {
+      void syncNowPlaying();
+    });
 
-      try {
-        const st = await api.getNowPlaying();
-        if (!cancelled) {
-          if (st.track || !localActiveTrack) {
-            setNowPlaying(st);
-            setDisplayProgressMs(st.progress_ms);
-          } else if (localActiveTrack) {
-            setNowPlaying((prev) => ({
-              ...prev,
-              is_playing: false,
-              progress_ms: audioEngine.getProgressMs(),
-              duration_ms: audioEngine.getDurationMs(),
-            }));
-          }
-        }
-      } catch {
-        // ignore transient errors
-      }
-    };
+    if (!isVisible) {
+      return () => {
+        audioEngine.onStateChange(null);
+      };
+    }
 
-    void poll();
-    const id = window.setInterval(() => void poll(), 1200);
+    void syncNowPlaying();
+
+    // Local audio and paused Soloist rely purely on push events (0% background polling)
+    if (localActiveTrack || (!nowPlaying.is_playing && soloistStatus.paired)) {
+      return () => {
+        audioEngine.onStateChange(null);
+      };
+    }
+
+    const intervalMs = soloistStatus.paired ? 12000 : nowPlaying.is_playing ? 3000 : 8000;
+    const id = window.setInterval(() => void syncNowPlaying(), intervalMs);
     return () => {
-      cancelled = true;
+      audioEngine.onStateChange(null);
       window.clearInterval(id);
     };
-  }, [localActiveTrack, localVolume, soloistStatus?.running, soloistStatus?.paired]);
+  }, [
+    isVisible,
+    localActiveTrack,
+    nowPlaying.is_playing,
+    soloistStatus?.running,
+    soloistStatus?.paired,
+    syncNowPlaying,
+  ]);
 
-  // Smooth 250ms progress interpolation for seekbar & synced lyrics
+  // Adaptive progress interpolation: 0 Hz when paused/hidden, 250ms only on synced lyrics views, 1000ms otherwise
+  const needsFineLyricsSync =
+    appleFullscreen || activeTab === "lyrics" || (activeTab === "now" && !zenMode);
+
   useEffect(() => {
-    if (!nowPlaying.is_playing) return;
+    if (!nowPlaying.is_playing || !isVisible) return;
+    const stepMs = needsFineLyricsSync ? 250 : 1000;
     const id = window.setInterval(() => {
       if (nowPlaying.source === "local") {
         setDisplayProgressMs(audioEngine.getProgressMs());
       } else {
         setDisplayProgressMs((prev) =>
-          Math.min(nowPlaying.duration_ms || prev + 250, prev + 250)
+          Math.min(nowPlaying.duration_ms || prev + stepMs, prev + stepMs)
         );
       }
-    }, 250);
+    }, stepMs);
     return () => window.clearInterval(id);
-  }, [nowPlaying.is_playing, nowPlaying.duration_ms, nowPlaying.source]);
+  }, [
+    nowPlaying.is_playing,
+    nowPlaying.duration_ms,
+    nowPlaying.source,
+    isVisible,
+    needsFineLyricsSync,
+  ]);
 
   // Auto-advance local tracks on end
   useEffect(() => {
@@ -765,6 +838,137 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [handleTogglePlay, refreshQueue, toggleAppleFullscreen, soloistStatus?.running, soloistStatus?.paired]);
 
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const nowPlayingRef = useRef(nowPlaying);
+  nowPlayingRef.current = nowPlaying;
+
+  const onTitleToggleZen = useCallback(() => {
+    setZenMode((z) => !z);
+    setActiveTab("now");
+  }, []);
+
+  const onOpenSearchTab = useCallback(() => {
+    setZenMode(false);
+    setActiveTab("search");
+  }, []);
+
+  const onOpenWallpaperTab = useCallback(() => {
+    setZenMode(false);
+    setActiveTab("wallpaper");
+  }, []);
+
+  const onOpenSettingsTab = useCallback(() => {
+    setZenMode(false);
+    setActiveTab("settings");
+  }, []);
+
+  const onOpenEqualizerTab = useCallback(() => {
+    setZenMode(false);
+    setActiveTab("equalizer");
+  }, []);
+
+  const onOpenLibraryRoot = useCallback(() => {
+    setZenMode(false);
+    setSelectedPlaylist(null);
+    setActiveTab("library");
+  }, []);
+
+  const onSidebarSelectTab = useCallback((tab: NavTab) => {
+    setZenMode(false);
+    if (tab === "library") {
+      setSelectedPlaylist(null);
+      setLibrarySection(null);
+    }
+    setActiveTab(tab);
+  }, []);
+
+  const onSidebarSelectPlaylist = useCallback((pl: PlaylistSummary) => {
+    setZenMode(false);
+    setSelectedPlaylist(pl);
+    setActiveTab("library");
+  }, []);
+
+  const onSidebarToggleCollapse = useCallback(() => {
+    const cur = settingsRef.current;
+    persistSettings({
+      ...cur,
+      sidebar_collapsed: !cur.sidebar_collapsed,
+    });
+  }, [persistSettings]);
+
+  const onOpenLikedShelf = useCallback(() => {
+    setSelectedPlaylist(null);
+    setLibrarySection("liked");
+    setActiveTab("library");
+  }, []);
+
+  const handlePlayTrackRef = useRef(handlePlayTrack);
+  handlePlayTrackRef.current = handlePlayTrack;
+  const onPlayTrackStable = useCallback(
+    (tr: TrackInfo, ctx?: string, up?: TrackInfo[]) => {
+      void handlePlayTrackRef.current(tr, ctx, up);
+    },
+    []
+  );
+
+  const handleAddToQueueRef = useRef(handleAddToQueue);
+  handleAddToQueueRef.current = handleAddToQueue;
+  const onAddToQueueStable = useCallback((tr: TrackInfo) => {
+    void handleAddToQueueRef.current(tr);
+  }, []);
+
+  const handleApplyToDesktopRef = useRef(handleApplyToDesktop);
+  handleApplyToDesktopRef.current = handleApplyToDesktop;
+  const onApplyToDesktopStable = useCallback((item: WallpaperItem) => {
+    void handleApplyToDesktopRef.current(item);
+  }, []);
+
+  const onClearExternalPlaylist = useCallback(() => setSelectedPlaylist(null), []);
+
+  const onAddLocalFolderStable = useCallback(
+    (folder: string) => {
+      const cur = settingsRef.current;
+      const dirs = cur.local_music_dirs.includes(folder)
+        ? cur.local_music_dirs
+        : [...cur.local_music_dirs, folder];
+      persistSettings({ ...cur, local_music_dirs: dirs });
+      window.setTimeout(() => void rescanLocalMusic(), 200);
+      showToast("Carpeta añadida y escaneada");
+    },
+    [persistSettings, rescanLocalMusic, showToast]
+  );
+
+  const onRescanLocalStable = useCallback(() => {
+    void rescanLocalMusic();
+  }, [rescanLocalMusic]);
+
+  const onRescanWallpapersStable = useCallback(() => {
+    void rescanWallpapers();
+  }, [rescanWallpapers]);
+
+  const onChangeEqStable = useCallback(
+    (enabled: boolean, preset: string, bands: number[]) => {
+      audioEngine.setEq(enabled, bands);
+      const cur = settingsRef.current;
+      persistSettings({
+        ...cur,
+        eq_enabled: enabled,
+        eq_preset: preset,
+        eq_bands: bands,
+      });
+    },
+    [persistSettings]
+  );
+
+  const onChangeVisualizerStable = useCallback(
+    (style: AppSettings["visualizer_style"]) => {
+      const cur = settingsRef.current;
+      persistSettings({ ...cur, visualizer_style: style });
+    },
+    [persistSettings]
+  );
+
   const showOnboarding = !hasSpotifySession(soloistStatus);
 
   return (
@@ -778,6 +982,7 @@ export default function App() {
         settings={settings.wallpaper}
         weStatus={weStatus}
         wallpapers={wallpapers}
+        paused={!isVisible}
       />
 
       {!bootstrapped ? (
@@ -799,18 +1004,9 @@ export default function App() {
             wallpapers={wallpapers}
             wallpaperSettings={settings.wallpaper}
             zenMode={zenMode}
-            onToggleZen={() => {
-              setZenMode((z) => !z);
-              setActiveTab("now");
-            }}
-            onOpenSearch={() => {
-              setZenMode(false);
-              setActiveTab("search");
-            }}
-            onOpenWallpaper={() => {
-              setZenMode(false);
-              setActiveTab("wallpaper");
-            }}
+            onToggleZen={onTitleToggleZen}
+            onOpenSearch={onOpenSearchTab}
+            onOpenWallpaper={onOpenWallpaperTab}
           />
 
           <div className="app-body">
@@ -824,25 +1020,9 @@ export default function App() {
               selectedPlaylistId={selectedPlaylist?.id ?? null}
               soloistStatus={soloistStatus}
               builtinReady={builtinReady}
-              onSelectTab={(tab) => {
-                setZenMode(false);
-                if (tab === "library") {
-                  setSelectedPlaylist(null);
-                  setLibrarySection(null);
-                }
-                setActiveTab(tab);
-              }}
-              onSelectPlaylist={(pl) => {
-                setZenMode(false);
-                setSelectedPlaylist(pl);
-                setActiveTab("library");
-              }}
-              onToggleCollapse={() =>
-                persistSettings({
-                  ...settings,
-                  sidebar_collapsed: !settings.sidebar_collapsed,
-                })
-              }
+              onSelectTab={onSidebarSelectTab}
+              onSelectPlaylist={onSidebarSelectPlaylist}
+              onToggleCollapse={onSidebarToggleCollapse}
             />
 
             <main
@@ -862,19 +1042,12 @@ export default function App() {
                   soloistStatus={soloistStatus}
                   builtinReady={builtinReady}
                   activeTrackId={nowPlaying.track?.id ?? null}
-                  onPlayTrack={(tr, ctx, up) => void handlePlayTrack(tr, ctx, up)}
-                  onAddToQueue={(tr) => void handleAddToQueue(tr)}
-                  onOpenPlaylist={(pl) => {
-                    setSelectedPlaylist(pl);
-                    setActiveTab("library");
-                  }}
-                  onOpenLiked={() => {
-                    setSelectedPlaylist(null);
-                    setLibrarySection("liked");
-                    setActiveTab("library");
-                  }}
-                  onOpenSearch={() => setActiveTab("search")}
-                  onOpenSettings={() => setActiveTab("settings")}
+                  onPlayTrack={onPlayTrackStable}
+                  onAddToQueue={onAddToQueueStable}
+                  onOpenPlaylist={onSidebarSelectPlaylist}
+                  onOpenLiked={onOpenLikedShelf}
+                  onOpenSearch={onOpenSearchTab}
+                  onOpenSettings={onOpenSettingsTab}
                 />
               )}
 
@@ -894,28 +1067,12 @@ export default function App() {
                   onOpenFullscreen={() => void toggleAppleFullscreen(true)}
                   onSeek={(ms) => void handleSeek(ms)}
                   onToggleLike={() => void handleToggleLike()}
-                  onPlayTrack={(tr) => void handlePlayTrack(tr)}
-                  onOpenSearch={() => {
-                    setZenMode(false);
-                    setActiveTab("search");
-                  }}
-                  onOpenLibrary={() => {
-                    setZenMode(false);
-                    setSelectedPlaylist(null);
-                    setActiveTab("library");
-                  }}
-                  onOpenSettings={() => {
-                    setZenMode(false);
-                    setActiveTab("settings");
-                  }}
-                  onOpenWallpaper={() => {
-                    setZenMode(false);
-                    setActiveTab("wallpaper");
-                  }}
-                  onOpenEqualizer={() => {
-                    setZenMode(false);
-                    setActiveTab("equalizer");
-                  }}
+                  onPlayTrack={onPlayTrackStable}
+                  onOpenSearch={onOpenSearchTab}
+                  onOpenLibrary={onOpenLibraryRoot}
+                  onOpenSettings={onOpenSettingsTab}
+                  onOpenWallpaper={onOpenWallpaperTab}
+                  onOpenEqualizer={onOpenEqualizerTab}
                 />
               )}
 
@@ -923,9 +1080,9 @@ export default function App() {
                 <SearchView
                   spotifyConnected={spotifyConnected}
                   localTracks={localTracks}
-                  onPlayTrack={(tr, ctx, up) => void handlePlayTrack(tr, ctx, up)}
-                  onAddToQueue={(tr) => void handleAddToQueue(tr)}
-                  onOpenSettings={() => setActiveTab("settings")}
+                  onPlayTrack={onPlayTrackStable}
+                  onAddToQueue={onAddToQueueStable}
+                  onOpenSettings={onOpenSettingsTab}
                 />
               )}
 
@@ -937,20 +1094,13 @@ export default function App() {
                   externalSection={librarySection}
                   localTracks={localTracks}
                   activeTrackId={nowPlaying.track?.id ?? null}
-                  onClearExternalPlaylist={() => setSelectedPlaylist(null)}
-                  onSelectPlaylist={(pl) => setSelectedPlaylist(pl)}
-                  onPlayTrack={(tr, ctx, up) => void handlePlayTrack(tr, ctx, up)}
-                  onAddToQueue={(tr) => void handleAddToQueue(tr)}
-                  onAddLocalFolder={(folder) => {
-                    const dirs = settings.local_music_dirs.includes(folder)
-                      ? settings.local_music_dirs
-                      : [...settings.local_music_dirs, folder];
-                    persistSettings({ ...settings, local_music_dirs: dirs });
-                    window.setTimeout(() => void rescanLocalMusic(), 200);
-                    showToast("Carpeta añadida y escaneada");
-                  }}
-                  onRescanLocal={() => void rescanLocalMusic()}
-                  onOpenSettings={() => setActiveTab("settings")}
+                  onClearExternalPlaylist={onClearExternalPlaylist}
+                  onSelectPlaylist={setSelectedPlaylist}
+                  onPlayTrack={onPlayTrackStable}
+                  onAddToQueue={onAddToQueueStable}
+                  onAddLocalFolder={onAddLocalFolderStable}
+                  onRescanLocal={onRescanLocalStable}
+                  onOpenSettings={onOpenSettingsTab}
                 />
               )}
 
@@ -972,8 +1122,8 @@ export default function App() {
                   settings={settings.wallpaper}
                   loading={weLoading}
                   onUpdateSettings={updateWallpaperSettings}
-                  onRescan={() => void rescanWallpapers()}
-                  onApplyToDesktop={(item) => void handleApplyToDesktop(item)}
+                  onRescan={onRescanWallpapersStable}
+                  onApplyToDesktop={onApplyToDesktopStable}
                 />
               )}
 
@@ -983,18 +1133,8 @@ export default function App() {
                   eqPreset={settings.eq_preset}
                   eqBands={settings.eq_bands}
                   visualizerStyle={settings.visualizer_style}
-                  onChangeEq={(enabled, preset, bands) => {
-                    audioEngine.setEq(enabled, bands);
-                    persistSettings({
-                      ...settings,
-                      eq_enabled: enabled,
-                      eq_preset: preset,
-                      eq_bands: bands,
-                    });
-                  }}
-                  onChangeVisualizer={(style) =>
-                    persistSettings({ ...settings, visualizer_style: style })
-                  }
+                  onChangeEq={onChangeEqStable}
+                  onChangeVisualizer={onChangeVisualizerStable}
                 />
               )}
 
