@@ -4,7 +4,9 @@ Reproductor de escritorio para Windows construido con Tauri y Rust. Combina Spot
 
 ## Ejecutable para Windows
 
-Para ejecutar esta versión, instala las dependencias como se indica en **Compilación** y usa `Abrir Rustify.bat`. Las nuevas compilaciones generan `rustify.exe`.
+Las versiones publicadas estarán disponibles en [GitHub Releases](https://github.com/mxto1447/rustify/releases), con un instalador y un ejecutable independiente para Windows x64. Se necesita WebView2 Runtime; si los binarios no están firmados, Windows puede mostrar una advertencia.
+
+Para ejecutar el código fuente, instala las dependencias como se indica en **Compilación** y usa `Abrir Rustify.bat`. Las nuevas compilaciones generan `rustify.exe`. El release histórico asociado a `dev` contiene Sona y no corresponde a la versión actual.
 
 ## Contribuir
 
@@ -88,3 +90,7 @@ src-tauri/icons/             Iconos de Windows y Tauri
 ## Licencia
 
 El código propio de Rustify se distribuye bajo la [GNU GPL versión 3](LICENSE) (`GPL-3.0-only`). Las dependencias, marcas y recursos de terceros conservan sus licencias y condiciones originales.
+
+## Versionado y releases
+
+Las versiones siguen la convención `MAJOR.MINOR.PATCH`; los cambios de cada versión se registran en [CHANGELOG.md](CHANGELOG.md). El proceso para actualizar la versión y generar un borrador de release está en [RELEASE.md](RELEASE.md).
