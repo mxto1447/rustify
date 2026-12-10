@@ -1,0 +1,302 @@
+import React, { useState } from "react";
+import {
+  Cpu,
+  Heart,
+  ListMusic,
+  Maximize2,
+  Mic2,
+  MonitorSpeaker,
+  Music2,
+  Pause,
+  Play,
+  Radio,
+  Repeat,
+  Repeat1,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
+  Wallpaper,
+} from "lucide-react";
+import { formatMs } from "../api";
+import type { NowPlayingState, SoloistStatus } from "../types";
+
+interface Props {
+  nowPlaying: NowPlayingState;
+  displayProgressMs: number;
+  lyricsActive: boolean;
+  queueOpen: boolean;
+  spotifyConnected: boolean;
+  soloistStatus: SoloistStatus | null;
+  builtinReady: boolean;
+  onTogglePlay: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onSeek: (ms: number) => void;
+  onVolume: (percent: number) => void;
+  onToggleShuffle: () => void;
+  onCycleRepeat: () => void;
+  onToggleLike: () => void;
+  onToggleLyrics: () => void;
+  onToggleQueue: () => void;
+  onOpenDevices: () => void;
+  onOpenWallpaper: () => void;
+  onOpenNowPlaying: () => void;
+  onOpenFullscreen: () => void;
+}
+
+export const PlayerDock: React.FC<Props> = ({
+  nowPlaying,
+  displayProgressMs,
+  lyricsActive,
+  queueOpen,
+  spotifyConnected,
+  soloistStatus,
+  builtinReady,
+  onTogglePlay,
+  onPrev,
+  onNext,
+  onSeek,
+  onVolume,
+  onToggleShuffle,
+  onCycleRepeat,
+  onToggleLike,
+  onToggleLyrics,
+  onToggleQueue,
+  onOpenDevices,
+  onOpenWallpaper,
+  onOpenNowPlaying,
+  onOpenFullscreen,
+}) => {
+  const [draggingPos, setDraggingPos] = useState<number | null>(null);
+  const [muted, setMuted] = useState(false);
+  const [prevVol, setPrevVol] = useState(80);
+
+  const track = nowPlaying.track;
+  const duration = Math.max(nowPlaying.duration_ms || track?.duration_ms || 0, 1);
+  const effectivePos = draggingPos ?? Math.min(displayProgressMs, duration);
+  const pct = Math.min(100, Math.max(0, (effectivePos / duration) * 100));
+
+  const toggleMute = () => {
+    if (muted) {
+      setMuted(false);
+      onVolume(prevVol || 70);
+    } else {
+      setPrevVol(nowPlaying.volume_percent || 80);
+      setMuted(true);
+      onVolume(0);
+    }
+  };
+
+  const deviceShortLabel = soloistStatus?.paired
+    ? soloistStatus.stream_quality?.includes("FLAC")
+      ? "Soloist FLAC"
+      : "Soloist"
+    : builtinReady
+      ? "Rust 320k"
+      : nowPlaying.source === "local"
+        ? "Local"
+        : null;
+
+  return (
+    <footer className="player-bar">
+      {/* Left: Active Track */}
+      <div className="dock-track">
+        <button
+          type="button"
+          className="dock-thumb"
+          onClick={onOpenNowPlaying}
+          title="Ir a Reproduciendo"
+        >
+          {track?.cover_url ? (
+            <img src={track.cover_url} alt={track.title} />
+          ) : (
+            <div className="dock-thumb-empty">
+              <Music2 size={18} />
+            </div>
+          )}
+        </button>
+
+        <div className="dock-track-text">
+          <button
+            type="button"
+            className="dock-track-title"
+            onClick={onOpenNowPlaying}
+          >
+            {track ? track.title : "Sin reproducción activa"}
+          </button>
+          <div className="dock-track-artist">
+            {track
+              ? track.artist || track.album
+              : spotifyConnected
+                ? "Elige una pista en Inicio, Buscar o Biblioteca"
+                : "Reproduce música local o conecta Spotify"}
+          </div>
+        </div>
+
+        {track && spotifyConnected && track.source === "spotify_api" && (
+          <button
+            type="button"
+            className={`icon-btn ${nowPlaying.is_liked ? "active" : ""}`}
+            onClick={onToggleLike}
+            title={nowPlaying.is_liked ? "Quitar de Favoritos" : "Guardar en Favoritos"}
+          >
+            <Heart size={15} fill={nowPlaying.is_liked ? "currentColor" : "none"} />
+          </button>
+        )}
+      </div>
+
+      {/* Center: Single Unified Transport & Scrubber */}
+      <div className="dock-center">
+        <div className="transport-row">
+          <button
+            type="button"
+            className={`icon-btn ${nowPlaying.shuffle ? "active" : ""}`}
+            onClick={onToggleShuffle}
+            title="Aleatorio"
+          >
+            <Shuffle size={14} />
+          </button>
+          <button type="button" className="icon-btn" onClick={onPrev} title="Anterior">
+            <SkipBack size={17} fill="currentColor" />
+          </button>
+          <button
+            type="button"
+            className="play-fab"
+            onClick={onTogglePlay}
+            title={nowPlaying.is_playing ? "Pausar (Espacio)" : "Reproducir (Espacio)"}
+          >
+            {nowPlaying.is_playing ? (
+              <Pause size={17} fill="currentColor" />
+            ) : (
+              <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />
+            )}
+          </button>
+          <button type="button" className="icon-btn" onClick={onNext} title="Siguiente">
+            <SkipForward size={17} fill="currentColor" />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn ${nowPlaying.repeat_mode !== "off" ? "active" : ""}`}
+            onClick={onCycleRepeat}
+            title={`Repetir: ${nowPlaying.repeat_mode}`}
+          >
+            {nowPlaying.repeat_mode === "track" ? <Repeat1 size={14} /> : <Repeat size={14} />}
+          </button>
+        </div>
+
+        <div className="progress-row">
+          <span className="time-code">{formatMs(effectivePos)}</span>
+          <input
+            type="range"
+            className="range-slider"
+            min={0}
+            max={duration}
+            value={effectivePos}
+            style={{
+              background: `linear-gradient(to right, var(--ink-primary) ${pct}%, rgba(255,255,255,0.16) ${pct}%)`,
+            }}
+            onChange={(e) => setDraggingPos(Number(e.target.value))}
+            onMouseUp={(e) => {
+              const v = Number((e.target as HTMLInputElement).value);
+              setDraggingPos(null);
+              onSeek(v);
+            }}
+            onTouchEnd={() => {
+              if (draggingPos !== null) {
+                onSeek(draggingPos);
+                setDraggingPos(null);
+              }
+            }}
+          />
+          <span className="time-code">
+            {formatMs(nowPlaying.duration_ms || track?.duration_ms || 0)}
+          </span>
+        </div>
+      </div>
+
+      {/* Right: Engine Badge, Lyrics, Queue, Devices, Wallpaper, Volume, Fullscreen */}
+      <div className="dock-right">
+        {deviceShortLabel && (
+          <button
+            type="button"
+            className="dock-engine-badge"
+            onClick={onOpenDevices}
+            title={nowPlaying.device_name || "Dispositivo de salida"}
+          >
+            {soloistStatus?.paired ? <Radio size={11} /> : <Cpu size={11} />}
+            <span>{deviceShortLabel}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          className={`icon-btn ${lyricsActive ? "active" : ""}`}
+          onClick={onToggleLyrics}
+          title="Letras sincronizadas (L)"
+        >
+          <Mic2 size={15} />
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${queueOpen ? "active" : ""}`}
+          onClick={onToggleQueue}
+          title="Cola de reproducción (Q)"
+        >
+          <ListMusic size={15} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onOpenDevices}
+          title="Dispositivos Spotify Connect"
+        >
+          <MonitorSpeaker size={15} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onOpenWallpaper}
+          title="Fondo de Wallpaper Engine (W)"
+        >
+          <Wallpaper size={15} />
+        </button>
+
+        <div className="volume-box">
+          <button type="button" className="icon-btn" onClick={toggleMute} title="Silenciar">
+            {muted || nowPlaying.volume_percent === 0 ? (
+              <VolumeX size={15} />
+            ) : (
+              <Volume2 size={15} />
+            )}
+          </button>
+          <input
+            type="range"
+            className="range-slider"
+            min={0}
+            max={100}
+            value={muted ? 0 : nowPlaying.volume_percent}
+            style={{
+              background: `linear-gradient(to right, var(--ink-primary) ${muted ? 0 : nowPlaying.volume_percent}%, rgba(255,255,255,0.16) ${muted ? 0 : nowPlaying.volume_percent}%)`,
+            }}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setMuted(v === 0);
+              onVolume(v);
+            }}
+          />
+        </div>
+
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onOpenFullscreen}
+          title="Pantalla completa estilo Apple Music (F)"
+        >
+          <Maximize2 size={14} />
+        </button>
+      </div>
+    </footer>
+  );
+};

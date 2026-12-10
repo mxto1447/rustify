@@ -1,0 +1,369 @@
+import React, { useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import {
+  ArrowLeft,
+  Clock,
+  FolderPlus,
+  Heart,
+  ListMusic,
+  ListPlus,
+  Music2,
+  Play,
+  RefreshCw,
+} from "lucide-react";
+import { api, formatMs } from "../api";
+import type { PlaylistSummary, TrackInfo } from "../types";
+
+export type LibrarySection = "playlists" | "liked" | "recent" | "local";
+
+interface Props {
+  spotifyConnected: boolean;
+  playlists: PlaylistSummary[];
+  externalPlaylist: PlaylistSummary | null;
+  externalSection: LibrarySection | null;
+  localTracks: TrackInfo[];
+  activeTrackId: string | null;
+  onClearExternalPlaylist: () => void;
+  onSelectPlaylist: (pl: PlaylistSummary) => void;
+  onPlayTrack: (track: TrackInfo, contextUri?: string, upcoming?: TrackInfo[]) => void;
+  onAddToQueue: (track: TrackInfo) => void;
+  onAddLocalFolder: (folder: string) => void;
+  onRescanLocal: () => void;
+  onOpenSettings: () => void;
+}
+
+export const LibraryView: React.FC<Props> = ({
+  spotifyConnected,
+  playlists: propPlaylists,
+  externalPlaylist,
+  externalSection,
+  localTracks,
+  activeTrackId,
+  onClearExternalPlaylist,
+  onSelectPlaylist,
+  onPlayTrack,
+  onAddToQueue,
+  onAddLocalFolder,
+  onRescanLocal,
+  onOpenSettings,
+}) => {
+  const [section, setSection] = useState<LibrarySection>(
+    externalSection ?? (spotifyConnected ? "playlists" : "local")
+  );
+  const [playlists, setPlaylists] = useState<PlaylistSummary[]>(propPlaylists);
+  const [tracks, setTracks] = useState<TrackInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (propPlaylists.length > 0) setPlaylists(propPlaylists);
+  }, [propPlaylists]);
+
+  useEffect(() => {
+    if (externalSection) {
+      setSection(externalSection);
+    }
+  }, [externalSection]);
+
+  useEffect(() => {
+    if (!externalPlaylist) return;
+    let cancelled = false;
+    setLoading(true);
+    api
+      .spotifyGetPlaylistTracks(externalPlaylist.id)
+      .then((res) => {
+        if (!cancelled) setTracks(res);
+      })
+      .catch(() => {
+        if (!cancelled) setTracks([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [externalPlaylist]);
+
+  useEffect(() => {
+    if (externalPlaylist) return;
+    if (!spotifyConnected) {
+      if (section !== "local") setSection("local");
+      return;
+    }
+
+    const load = async () => {
+      setLoading(true);
+      try {
+        if (section === "playlists" && propPlaylists.length === 0) {
+          setPlaylists(await api.spotifyGetPlaylists());
+        } else if (section === "liked") {
+          setTracks(await api.spotifyGetLikedTracks());
+        } else if (section === "recent") {
+          setTracks(await api.spotifyGetRecentlyPlayed());
+        }
+      } catch {
+        // ignore
+      } finally {
+        setLoading(false);
+      }
+    };
+    void load();
+  }, [section, spotifyConnected, externalPlaylist, propPlaylists.length]);
+
+  const handlePickFolder = async () => {
+    const folder = await open({
+      directory: true,
+      multiple: false,
+      title: "Seleccionar carpeta de música local",
+    });
+    if (typeof folder === "string" && folder) {
+      onAddLocalFolder(folder);
+    }
+  };
+
+  const renderTrackList = (list: TrackInfo[], contextUri?: string) => (
+    <div className="track-list">
+      {list.map((tr, idx) => {
+        const isCurrent = activeTrackId === tr.id;
+        return (
+          <div
+            key={`${tr.id}-${idx}`}
+            className={`track-row ${isCurrent ? "playing" : ""}`}
+            onDoubleClick={() => onPlayTrack(tr, contextUri, list.slice(idx + 1))}
+          >
+            <div className="track-idx">{idx + 1}</div>
+            <div className="track-art">
+              {tr.cover_url ? (
+                <img src={tr.cover_url} alt={tr.title} />
+              ) : (
+                <Music2 size={16} color="var(--ink-muted)" />
+              )}
+            </div>
+            <div className="track-main">
+              <div className="track-name">{tr.title}</div>
+              <div className="track-sub">
+                {tr.artist}
+                {tr.album ? ` · ${tr.album}` : ""}
+              </div>
+            </div>
+            <div className="track-dur">
+              {tr.duration_ms > 0 ? formatMs(tr.duration_ms) : "Local"}
+            </div>
+            <div className="track-actions">
+              <button
+                type="button"
+                className="icon-btn"
+                title="Reproducir"
+                onClick={() => onPlayTrack(tr, contextUri, list.slice(idx + 1))}
+              >
+                <Play size={14} fill="currentColor" />
+              </button>
+              {tr.source === "spotify_api" && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="Añadir a la cola"
+                  onClick={() => onAddToQueue(tr)}
+                >
+                  <ListPlus size={15} />
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <div>
+      {externalPlaylist ? (
+        <div className="playlist-hero">
+          <div className="playlist-hero-art">
+            {externalPlaylist.cover_url ? (
+              <img src={externalPlaylist.cover_url} alt={externalPlaylist.name} />
+            ) : (
+              <Music2 size={42} color="var(--ink-muted)" />
+            )}
+          </div>
+          <div className="playlist-hero-meta">
+            <div className="view-eyebrow">Playlist</div>
+            <h2 className="view-title">{externalPlaylist.name}</h2>
+            <p className="view-subtitle">
+              {externalPlaylist.owner} · {tracks.length || externalPlaylist.track_count} canciones
+            </p>
+            <div style={{ display: "flex", gap: 10, marginTop: 12 }}>
+              {tracks.length > 0 && (
+                <button
+                  type="button"
+                  className="glass-btn primary"
+                  onClick={() =>
+                    onPlayTrack(tracks[0], externalPlaylist.uri, tracks.slice(1))
+                  }
+                >
+                  <Play size={14} fill="currentColor" />
+                  Reproducir todo
+                </button>
+              )}
+              <button
+                type="button"
+                className="glass-btn"
+                onClick={onClearExternalPlaylist}
+              >
+                <ArrowLeft size={14} />
+                Todas las playlists
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="view-header">
+          <div>
+            <div className="view-eyebrow">Colección</div>
+            <h2 className="view-title">Tu Biblioteca</h2>
+            <p className="view-subtitle">
+              Playlists, favoritos, recientes y archivos locales con ecualizador de 10 bandas.
+            </p>
+          </div>
+
+          {section === "local" && (
+            <div style={{ display: "flex", gap: 8 }}>
+              <button type="button" className="glass-btn" onClick={() => void handlePickFolder()}>
+                <FolderPlus size={14} />
+                Añadir carpeta
+              </button>
+              <button type="button" className="glass-btn" onClick={onRescanLocal}>
+                <RefreshCw size={14} />
+                Escanear
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!externalPlaylist && (
+        <div className="pill-tabs">
+          {spotifyConnected && (
+            <>
+              <button
+                type="button"
+                className={`pill-tab ${section === "playlists" ? "active" : ""}`}
+                onClick={() => setSection("playlists")}
+              >
+                <ListMusic size={13} style={{ marginRight: 6, verticalAlign: -2 }} />
+                Playlists
+              </button>
+              <button
+                type="button"
+                className={`pill-tab ${section === "liked" ? "active" : ""}`}
+                onClick={() => setSection("liked")}
+              >
+                <Heart size={13} style={{ marginRight: 6, verticalAlign: -2 }} />
+                Favoritos
+              </button>
+              <button
+                type="button"
+                className={`pill-tab ${section === "recent" ? "active" : ""}`}
+                onClick={() => setSection("recent")}
+              >
+                <Clock size={13} style={{ marginRight: 6, verticalAlign: -2 }} />
+                Recientes
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className={`pill-tab ${section === "local" ? "active" : ""}`}
+            onClick={() => setSection("local")}
+          >
+            <Music2 size={13} style={{ marginRight: 6, verticalAlign: -2 }} />
+            Música Local ({localTracks.length})
+          </button>
+        </div>
+      )}
+
+      {!spotifyConnected && (
+        <div
+          className="glass-panel"
+          style={{
+            marginBottom: 18,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 16,
+          }}
+        >
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>
+              Conecta tu cuenta de Spotify
+            </div>
+            <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginTop: 3 }}>
+              Sincroniza tus playlists, canciones favoritas e historial reciente en Ajustes.
+            </div>
+          </div>
+          <button type="button" className="glass-btn primary" onClick={onOpenSettings}>
+            Configurar
+          </button>
+        </div>
+      )}
+
+      {loading && (
+        <div style={{ color: "var(--ink-secondary)", fontSize: 13.5, padding: 12 }}>
+          Cargando colección...
+        </div>
+      )}
+
+      {!loading && externalPlaylist && renderTrackList(tracks, externalPlaylist.uri)}
+
+      {!loading && !externalPlaylist && section === "playlists" && (
+        <div className="playlist-grid">
+          {playlists.map((pl) => (
+            <button
+              key={pl.id}
+              type="button"
+              className="playlist-card"
+              onClick={() => onSelectPlaylist(pl)}
+            >
+              <div className="playlist-cover">
+                {pl.cover_url ? (
+                  <img src={pl.cover_url} alt={pl.name} />
+                ) : (
+                  <Music2 size={28} color="var(--ink-muted)" />
+                )}
+              </div>
+              <div className="track-name">{pl.name}</div>
+              <div className="track-sub">{pl.track_count} canciones</div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {!loading &&
+        !externalPlaylist &&
+        (section === "liked" || section === "recent") &&
+        renderTrackList(tracks)}
+
+      {!loading &&
+        !externalPlaylist &&
+        section === "local" &&
+        (localTracks.length > 0 ? (
+          renderTrackList(localTracks)
+        ) : (
+          <div className="glass-panel" style={{ textAlign: "center", padding: 36 }}>
+            <Music2 size={30} color="var(--ink-muted)" style={{ marginBottom: 10 }} />
+            <div style={{ fontSize: 14, color: "var(--ink-secondary)", marginBottom: 14 }}>
+              Añade una carpeta con archivos .mp3, .flac, .wav, .ogg o .m4a.
+            </div>
+            <button
+              type="button"
+              className="glass-btn primary"
+              onClick={() => void handlePickFolder()}
+            >
+              <FolderPlus size={14} />
+              Elegir carpeta de música
+            </button>
+          </div>
+        ))}
+    </div>
+  );
+};
