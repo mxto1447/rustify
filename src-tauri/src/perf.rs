@@ -28,14 +28,12 @@ pub fn configure_webview_environment() {
     {
         if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
             let flags = [
-                "--enable-low-end-device-mode",
                 "--renderer-process-limit=1",
                 "--process-per-site",
                 "--num-raster-threads=1",
                 "--gpu-rasterization-msaa-sample-count=0",
-                "--disable-gpu-shader-disk-cache",
-                "--enable-features=NetworkServiceInProcess2",
-                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,InterestFeedContentSuggestions,SpareRendererForSitePerProcess,AudioServiceOutOfProcess,CalculateNativeWinOcclusion",
+                "--enable-features=NetworkServiceInProcess2,CalculateNativeWinOcclusion",
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,InterestFeedContentSuggestions,SpareRendererForSitePerProcess,AudioServiceOutOfProcess",
                 "--disable-background-networking",
                 "--disable-component-update",
                 "--disable-domain-reliability",

@@ -93,6 +93,11 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $env:GITHUB_SHA) { throw "La etiqueta cambió desde la compilación." }
           $remoteCommit = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_REF_NAME" --jq .sha
           if ($LASTEXITCODE -ne 0 -or $remoteCommit -ne $env:GITHUB_SHA) { throw "La etiqueta remota cambió desde la compilación." }
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Output "El release $env:GITHUB_REF_NAME ya fue publicado; se omite el borrador."
+            exit 0
+          }
           $installers = @(Get-ChildItem "release-assets\*-setup.exe" -File)
           if (-not (Test-Path "release-assets\rustify.exe" -PathType Leaf) -or $installers.Count -ne 1 -or -not (Test-Path "release-assets\notes.md" -PathType Leaf)) { throw "Faltan artefactos o notas." }
           gh release create $env:GITHUB_REF_NAME "release-assets\rustify.exe" $installers[0].FullName --draft --verify-tag --title "Rustify $env:GITHUB_REF_NAME" --notes-file release-assets\notes.md

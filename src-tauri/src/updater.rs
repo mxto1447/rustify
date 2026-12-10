@@ -290,7 +290,7 @@ async fn fetch_remote_releases() -> Result<RemoteUpdateCandidate, String> {
 pub async fn check_updates(allow_offline_fallback: bool) -> Result<UpdateStatusInfo, String> {
     match fetch_remote_releases().await {
         Ok(cand) => Ok(cand.status),
-        Err(e) if allow_offline_fallback => Ok(bundled_status_info()),
+        Err(_e) if allow_offline_fallback => Ok(bundled_status_info()),
         Err(e) => Err(e),
     }
 }

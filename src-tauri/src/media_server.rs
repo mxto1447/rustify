@@ -69,12 +69,12 @@ async fn serve_live_frame(
     }
 
     let blur = q.blur.unwrap_or(14);
-    let max_width = if blur >= 10 {
-        560
-    } else if blur >= 4 {
-        720
+    let max_width = if blur >= 8 {
+        320
+    } else if blur >= 3 {
+        420
     } else {
-        960
+        640
     };
     let if_none_match = q.etag.or_else(|| {
         headers
@@ -84,7 +84,7 @@ async fn serve_live_frame(
     });
 
     let outcome = tokio::task::spawn_blocking(move || {
-        crate::live_capture::capture_wallpaper_frame(max_width, if_none_match.as_deref())
+        crate::live_capture::capture_wallpaper_frame(max_width, blur, if_none_match.as_deref())
     })
     .await
     .unwrap_or(crate::live_capture::LiveFrameOutcome::Empty);
