@@ -865,6 +865,7 @@ impl SoloistManager {
                                 }
                             }
                             Err(_) => {
+                                snap_for_loop.lock().await.paired = false;
                                 tokio::time::sleep(Duration::from_millis(500)).await;
                                 if *stop_rx.borrow() {
                                     break;

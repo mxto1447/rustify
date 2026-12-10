@@ -87,7 +87,7 @@ pub async fn fetch_lyrics(
     }
 
     let client = Client::builder()
-        .user_agent("Sona/1.0 (Spotify Rust Client)")
+        .user_agent("Rustify/1.0 (Spotify Rust Client)")
         .build()
         .map_err(|e| e.to_string())?;
 

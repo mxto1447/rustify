@@ -129,8 +129,8 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
 
   const sourceLabel = (() => {
     if (nowPlaying.source === "spotify_api") {
-      if (nowPlaying.device_name?.includes("Sona")) {
-        return "Sona · Audio Nativo";
+      if (nowPlaying.device_name?.includes("Rustify")) {
+        return "Rustify · Audio Nativo";
       }
       return `Spotify Connect · ${nowPlaying.device_name || "Activo"}`;
     }
@@ -138,7 +138,7 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
     if (nowPlaying.source === "smtc") {
       return `En directo · ${nowPlaying.smtc_app_name || "SMTC"}`;
     }
-    return "Sona";
+    return "Rustify";
   })();
 
   const toggleMute = () => {

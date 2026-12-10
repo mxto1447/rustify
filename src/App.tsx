@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { hasSpotifySession } from "./session";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, isTauriRuntime, mediaFileUrl } from "./api";
@@ -84,8 +85,6 @@ export default function App() {
   const [zenMode, setZenMode] = useState(false);
   const [appleFullscreen, setAppleFullscreen] = useState(false);
   const [bootstrapped, setBootstrapped] = useState(false);
-  const [guestMode, setGuestMode] = useState(false);
-  const [audioSetupDismissed, setAudioSetupDismissed] = useState(false);
 
   const [spotifyConnected, setSpotifyConnected] = useState(false);
   const [spotifyUser, setSpotifyUser] = useState<string | null>(null);
@@ -186,7 +185,7 @@ export default function App() {
     }
   }, []);
 
-  const refreshLibraryData = useCallback(async () => {
+  const refreshLibraryData = useCallback(async (isCurrent: () => boolean) => {
     try {
       const [pls, rec, top, liked] = await Promise.all([
         api.spotifyGetPlaylists().catch(() => []),
@@ -194,6 +193,7 @@ export default function App() {
         api.spotifyGetTopTracks().catch(() => []),
         api.spotifyGetLikedTracks().catch(() => []),
       ]);
+      if (!isCurrent()) return;
       setPlaylists(pls);
       setRecentTracks(rec);
       setTopTracks(top);
@@ -219,21 +219,8 @@ export default function App() {
         setBuiltinReady(info.builtin_ready);
         setRedirectUri(info.oauth_redirect_uri);
         setSoloistStatus(info.soloist_status);
-        if (info.settings.playback_engine === "builtin" && info.builtin_ready) {
-          setAudioSetupDismissed(true);
-        }
         audioEngine.setEq(info.settings.eq_enabled, info.settings.eq_bands);
 
-        if (info.settings.soloist_api_key.trim() && !info.soloist_status.running) {
-          for (const delay of [1400, 3000]) {
-            window.setTimeout(() => {
-              void api
-                .soloistStatus()
-                .then((st) => setSoloistStatus(st))
-                .catch(() => {});
-            }, delay);
-          }
-        }
       } catch {
         // ignore
       } finally {
@@ -262,32 +249,47 @@ export default function App() {
 
   // Load playlists & home shelves whenever Spotify connects
   useEffect(() => {
-    if (!spotifyConnected) {
+    if (!spotifyConnected || !soloistStatus?.paired) {
+      setSelectedPlaylist(null);
       setPlaylists([]);
       setRecentTracks([]);
       setTopTracks([]);
       setLikedTracks([]);
       return;
     }
-    void refreshLibraryData();
-  }, [spotifyConnected, refreshLibraryData]);
+    let active = true;
+    void refreshLibraryData(() => active);
+    return () => { active = false; };
+  }, [spotifyConnected, soloistStatus?.paired, refreshLibraryData]);
 
-  // Poll Soloist pairing state every 2.5s while Soloist is waiting to be paired
+  // Keep the access gate current even after the initial pairing.
   useEffect(() => {
-    if (!soloistStatus?.running || soloistStatus.paired) return;
+    if (!bootstrapped) return;
+    let active = true;
+    let pending = false;
     const id = window.setInterval(() => {
+      if (pending) return;
+      pending = true;
       void api
         .soloistStatus()
         .then((st) => {
+          if (!active) return;
           setSoloistStatus(st);
-          if (st.paired) {
+          if (soloistStatus?.paired && !hasSpotifySession(st)) {
+            setSpotifyConnected(false);
+            setSpotifyUser(null);
+            setSpotifyProduct(null);
+            void api.spotifyLogout().catch(e => showToast(String(e)));
+          }
+          if (st.paired && !soloistStatus?.paired) {
             showToast("Spotify Soloist vinculado y listo");
           }
         })
-        .catch(() => {});
+        .catch(() => { if (active) setSoloistStatus(null); })
+        .finally(() => { pending = false; });
     }, 2500);
-    return () => window.clearInterval(id);
-  }, [soloistStatus?.running, soloistStatus?.paired, showToast]);
+    return () => { active = false; window.clearInterval(id); };
+  }, [bootstrapped, soloistStatus?.paired, showToast]);
 
   // Update dynamic CSS accent color tokens from active track cover art
   useEffect(() => {
@@ -300,6 +302,10 @@ export default function App() {
 
   // Unified Now Playing poll
   useEffect(() => {
+    if (!soloistStatus?.running || !soloistStatus.paired) {
+      audioEngine.pause();
+      return;
+    }
     let cancelled = false;
 
     const poll = async () => {
@@ -352,7 +358,7 @@ export default function App() {
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [localActiveTrack, localVolume]);
+  }, [localActiveTrack, localVolume, soloistStatus?.running, soloistStatus?.paired]);
 
   // Smooth 250ms progress interpolation for seekbar & synced lyrics
   useEffect(() => {
@@ -421,7 +427,6 @@ export default function App() {
       const cleanRedir = redir.trim() || "http://127.0.0.1:5173/callback";
       const [name, product] = await api.spotifyLogin(cleanCid, cleanSec, cleanRedir);
       setSpotifyConnected(true);
-      setGuestMode(false);
       setSpotifyUser(name);
       setSpotifyProduct(product);
       setRedirectUri(cleanRedir);
@@ -436,15 +441,6 @@ export default function App() {
     [showToast]
   );
 
-  const handleConnectBuiltin = useCallback(async () => {
-    await api.spotifyConnectBuiltinPlayer();
-    setBuiltinReady(true);
-    setSoloistStatus(await api.soloistStatus().catch(() => null));
-    setSettings((prev) => ({ ...prev, playback_engine: "builtin" }));
-    setAudioSetupDismissed(true);
-    showToast("Reproductor integrado en Rust activado");
-  }, [showToast]);
-
   const startSoloist = useCallback(
     async (apiKey: string, exePath: string) => {
       const st = await api.soloistStart(apiKey, exePath);
@@ -456,7 +452,6 @@ export default function App() {
         playback_engine: "soloist",
       }));
       if (st.paired) {
-        setAudioSetupDismissed(true);
         showToast("Spotify Soloist activo y vinculado");
       } else {
         showToast(`Elige '${st.device_name}' una vez en tus dispositivos de Spotify`);
@@ -481,6 +476,10 @@ export default function App() {
     try {
       const st = await api.soloistStop();
       setSoloistStatus(st);
+      setSpotifyConnected(false);
+      setSpotifyUser(null);
+      setSpotifyProduct(null);
+      setSettings(prev => ({ ...prev, soloist_api_key: "", playback_engine: "" }));
       showToast("Spotify Soloist apagado");
     } catch (e) {
       showToast(String(e));
@@ -492,7 +491,6 @@ export default function App() {
       const st = await api.soloistActivate();
       setSoloistStatus(st);
       if (st.paired) {
-        setAudioSetupDismissed(true);
         showToast("Spotify Soloist vinculado y listo para reproducir");
       } else {
         showToast(`Aún esperando que elijas '${st.device_name}' en Spotify`);
@@ -719,6 +717,7 @@ export default function App() {
 
   // Global keyboard shortcuts
   useEffect(() => {
+    if (!soloistStatus?.running || !soloistStatus.paired) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const typing =
@@ -764,12 +763,9 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleTogglePlay, refreshQueue, toggleAppleFullscreen]);
+  }, [handleTogglePlay, refreshQueue, toggleAppleFullscreen, soloistStatus?.running, soloistStatus?.paired]);
 
-  const audioEngineConfigured = Boolean(soloistStatus?.paired || builtinReady);
-  const showOnboarding =
-    !guestMode &&
-    (!spotifyConnected || (!audioEngineConfigured && !audioSetupDismissed));
+  const showOnboarding = !hasSpotifySession(soloistStatus);
 
   return (
     <div
@@ -790,27 +786,11 @@ export default function App() {
         </div>
       ) : showOnboarding ? (
         <LoginView
-          spotifyConnected={spotifyConnected}
-          spotifyUser={spotifyUser}
-          clientId={settings.spotify_client_id}
-          clientSecret={settings.spotify_client_secret}
-          redirectUri={settings.spotify_redirect_uri || redirectUri}
           soloistApiKey={settings.soloist_api_key}
           soloistExePath={settings.soloist_exe_path}
           soloistStatus={soloistStatus}
-          builtinReady={builtinReady}
-          onLoginWebApi={handleSpotifyLogin}
           onStartSoloist={startSoloist}
-          onActivateSoloist={handleActivateSoloist}
-          onConnectBuiltin={handleConnectBuiltin}
-          onOpenSpotifyDesktop={() => void api.openSpotifyDesktop()}
-          onSkipToApp={() => {
-            if (!spotifyConnected) {
-              setGuestMode(true);
-            } else {
-              setAudioSetupDismissed(true);
-            }
-          }}
+          onOpenSpotifyDesktop={api.openSpotifyDesktop}
         />
       ) : (
         <>
@@ -1026,7 +1006,6 @@ export default function App() {
                   spotifyConnected={spotifyConnected}
                   spotifyUser={spotifyUser}
                   spotifyProduct={spotifyProduct}
-                  builtinReady={builtinReady}
                   soloistApiKey={settings.soloist_api_key}
                   soloistExePath={settings.soloist_exe_path}
                   soloistStatus={soloistStatus}
@@ -1038,21 +1017,12 @@ export default function App() {
                     }
                   }}
                   onLogout={async () => {
-                    await api.spotifyLogout();
+                    await handleStopSoloist();
                     setSpotifyConnected(false);
                     setBuiltinReady(false);
-                    setGuestMode(false);
-                    setAudioSetupDismissed(false);
                     setSpotifyUser(null);
                     setSpotifyProduct(null);
                     showToast("Sesión de Spotify cerrada");
-                  }}
-                  onConnectBuiltin={async () => {
-                    try {
-                      await handleConnectBuiltin();
-                    } catch (e) {
-                      showToast(String(e));
-                    }
                   }}
                   onStartSoloist={handleStartSoloistFromSettings}
                   onStopSoloist={handleStopSoloist}

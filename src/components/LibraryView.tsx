@@ -53,9 +53,12 @@ export const LibraryView: React.FC<Props> = ({
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>(propPlaylists);
   const [tracks, setTracks] = useState<TrackInfo[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const playlistId = externalPlaylist?.id;
 
   useEffect(() => {
-    if (propPlaylists.length > 0) setPlaylists(propPlaylists);
+    setPlaylists(propPlaylists);
   }, [propPlaylists]);
 
   useEffect(() => {
@@ -65,27 +68,10 @@ export const LibraryView: React.FC<Props> = ({
   }, [externalSection]);
 
   useEffect(() => {
-    if (!externalPlaylist) return;
     let cancelled = false;
-    setLoading(true);
-    api
-      .spotifyGetPlaylistTracks(externalPlaylist.id)
-      .then((res) => {
-        if (!cancelled) setTracks(res);
-      })
-      .catch(() => {
-        if (!cancelled) setTracks([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [externalPlaylist]);
-
-  useEffect(() => {
-    if (externalPlaylist) return;
+    setLoadError("");
+    setTracks([]);
+    setLoading(false);
     if (!spotifyConnected) {
       if (section !== "local") setSection("local");
       return;
@@ -94,21 +80,25 @@ export const LibraryView: React.FC<Props> = ({
     const load = async () => {
       setLoading(true);
       try {
-        if (section === "playlists" && propPlaylists.length === 0) {
-          setPlaylists(await api.spotifyGetPlaylists());
-        } else if (section === "liked") {
-          setTracks(await api.spotifyGetLikedTracks());
-        } else if (section === "recent") {
-          setTracks(await api.spotifyGetRecentlyPlayed());
+        if (playlistId) {
+          const res = await api.spotifyGetPlaylistTracks(playlistId);
+          if (!cancelled) setTracks(res);
+        } else if (section === "playlists") {
+          const res = await api.spotifyGetPlaylists();
+          if (!cancelled) setPlaylists(res);
+        } else {
+          const res = await (section === "liked" ? api.spotifyGetLikedTracks() : api.spotifyGetRecentlyPlayed());
+          if (!cancelled) setTracks(res);
         }
-      } catch {
-        // ignore
+      } catch (e) {
+        if (!cancelled) setLoadError(String(e));
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
-    void load();
-  }, [section, spotifyConnected, externalPlaylist, propPlaylists.length]);
+    if (playlistId || (section !== "local" && (section !== "playlists" || !propPlaylists.length))) void load();
+    return () => { cancelled = true; };
+  }, [section, spotifyConnected, playlistId, propPlaylists.length, attempt]);
 
   const handlePickFolder = async () => {
     const folder = await open({
@@ -134,7 +124,7 @@ export const LibraryView: React.FC<Props> = ({
             <div className="track-idx">{idx + 1}</div>
             <div className="track-art">
               {tr.cover_url ? (
-                <img src={tr.cover_url} alt={tr.title} />
+                <img src={tr.cover_url} loading="lazy" decoding="async" alt="" />
               ) : (
                 <Music2 size={16} color="var(--ink-muted)" />
               )}
@@ -313,7 +303,10 @@ export const LibraryView: React.FC<Props> = ({
         </div>
       )}
 
-      {!loading && externalPlaylist && renderTrackList(tracks, externalPlaylist.uri)}
+      {loadError && <p role="alert">{loadError} <button className="glass-btn" onClick={() => setAttempt(n => n + 1)}>Reintentar</button></p>}
+      {!loading && !loadError && externalPlaylist && (tracks.length
+        ? renderTrackList(tracks, externalPlaylist.uri)
+        : <p>Esta playlist no contiene canciones disponibles.</p>)}
 
       {!loading && !externalPlaylist && section === "playlists" && (
         <div className="playlist-grid">

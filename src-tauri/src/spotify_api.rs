@@ -19,6 +19,29 @@ pub const LIBRESPOT_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 pub const LIBRESPOT_REDIRECT_URI: &str = "http://127.0.0.1:8898/login";
 pub const OAUTH_REDIRECT_URI: &str = "http://127.0.0.1:5173/callback";
 
+#[cfg(test)]
+mod playlist_tests {
+    use super::*;
+
+    #[test]
+    fn appends_pages_in_order_and_counts_unavailable_entries_in_offset() {
+        let mut tracks = Vec::new();
+        let first = json!({"items": [{"item": {"id": "a"}}, {"item": null}], "next": "page2"});
+        let last = json!({"items": [{"track": {"id": "b"}}, {"item": {"id": "a"}}], "next": null});
+        assert_eq!(SpotifyClient::append_playlist_page(&first, &mut tracks), Ok(Some(2)));
+        assert_eq!(SpotifyClient::append_playlist_page(&last, &mut tracks), Ok(None));
+        assert_eq!(tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a", "b", "a"]);
+    }
+
+    #[test]
+    fn empty_page_is_not_a_failed_or_stalled_page() {
+        let mut tracks = Vec::new();
+        assert_eq!(SpotifyClient::append_playlist_page(&json!({"items": [], "next": null}), &mut tracks), Ok(None));
+        assert!(SpotifyClient::append_playlist_page(&json!({"items": [], "next": "same"}), &mut tracks).is_err());
+        assert!(SpotifyClient::append_playlist_page(&json!({"error": 403}), &mut tracks).is_err());
+    }
+}
+
 const SCOPES: &str = concat!(
     "streaming ",
     "user-read-email ",
@@ -43,11 +66,10 @@ pub struct SpotifyClient {
 
 impl SpotifyClient {
     pub fn new() -> Self {
-        // Never use the shared librespot desktop Client ID for Web API requests (Spotify rate-limits it with 429)
-        let loaded = config::load_tokens().filter(|t| t.client_id != LIBRESPOT_CLIENT_ID);
+        // Soloist doesn't expose an account ID to validate a previous user's library token.
         Self {
             http: Client::new(),
-            tokens: Mutex::new(loaded),
+            tokens: Mutex::new(None),
             accent_cache: Mutex::new(HashMap::new()),
             last_player_poll: Mutex::new(None),
         }
@@ -355,7 +377,6 @@ impl SpotifyClient {
             has_streaming_scope: true,
         };
 
-        config::save_tokens(&tokens)?;
         *self.tokens.lock().await = Some(tokens.clone());
         Ok(tokens)
     }
@@ -404,7 +425,6 @@ impl SpotifyClient {
         }
         let expires_in = body["expires_in"].as_u64().unwrap_or(3600);
         tok.expires_at_epoch = Self::now_epoch() + expires_in.saturating_sub(60);
-        let _ = config::save_tokens(tok);
 
         Ok(tok.access_token.clone())
     }
@@ -642,7 +662,8 @@ impl SpotifyClient {
                                 .and_then(|v| v.as_str())
                                 .map(|s| s.to_string()),
                             track_count: p
-                                .pointer("/tracks/total")
+                                .pointer("/items/total")
+                                .or_else(|| p.pointer("/tracks/total"))
                                 .and_then(|v| v.as_u64())
                                 .unwrap_or(0) as u32,
                             owner: p
@@ -661,87 +682,70 @@ impl SpotifyClient {
 
     pub async fn get_playlists(&self) -> Result<Vec<PlaylistSummary>, String> {
         let token = self.valid_access_token().await?;
-        let resp = self
-            .http
-            .get("https://api.spotify.com/v1/me/playlists?limit=50")
-            .bearer_auth(&token)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        if !resp.status().is_success() {
-            return Err(format!("No se pudieron cargar tus playlists ({}).", resp.status()));
+        let mut list = Vec::new();
+        let mut offset = 0usize;
+        loop {
+            let resp = self.http.get("https://api.spotify.com/v1/me/playlists")
+                .query(&[("limit", 50usize), ("offset", offset)])
+                .bearer_auth(&token).send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("No se pudieron cargar tus playlists ({}).", resp.status()));
+            }
+            let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items = body["items"].as_array().ok_or("Spotify no devolvió la colección de playlists.")?;
+            list.extend(items.iter().filter_map(|p| {
+                Some(PlaylistSummary {
+                    id: p["id"].as_str()?.to_string(),
+                    uri: p["uri"].as_str()?.to_string(),
+                    name: p["name"].as_str()?.to_string(),
+                    description: p["description"].as_str().unwrap_or("").to_string(),
+                    cover_url: p.pointer("/images/0/url").and_then(Value::as_str).map(str::to_string),
+                    track_count: p.pointer("/items/total").or_else(|| p.pointer("/tracks/total"))
+                        .and_then(Value::as_u64).unwrap_or(0) as u32,
+                    owner: p.pointer("/owner/display_name").and_then(Value::as_str).unwrap_or("Tú").to_string(),
+                })
+            }));
+            if body["next"].is_null() { break; }
+            if items.is_empty() { return Err("Spotify devolvió una página sin progreso.".into()); }
+            offset += items.len();
         }
-        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-        let list = body
-            .get("items")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|p| {
-                        Some(PlaylistSummary {
-                            id: p.get("id")?.as_str()?.to_string(),
-                            uri: p.get("uri")?.as_str()?.to_string(),
-                            name: p.get("name")?.as_str()?.to_string(),
-                            description: p
-                                .get("description")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string(),
-                            cover_url: p
-                                .pointer("/images/0/url")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string()),
-                            track_count: p
-                                .pointer("/tracks/total")
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0) as u32,
-                            owner: p
-                                .pointer("/owner/display_name")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("Tú")
-                                .to_string(),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         Ok(list)
     }
 
     pub async fn get_playlist_tracks(&self, playlist_id: &str) -> Result<Vec<TrackInfo>, String> {
         let token = self.valid_access_token().await?;
         let url = format!(
-            "https://api.spotify.com/v1/playlists/{}/tracks?limit=100",
+            "https://api.spotify.com/v1/playlists/{}/items",
             urlencoding::encode(playlist_id)
         );
-        let resp = self
-            .http
-            .get(&url)
-            .bearer_auth(&token)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        if !resp.status().is_success() {
-            return Err(format!(
-                "No se pudieron cargar las canciones de la playlist ({}).",
-                resp.status()
-            ));
+        let mut tracks = Vec::new();
+        let mut offset = 0;
+        loop {
+            let resp = self.http.get(&url)
+                .query(&[("limit", 50usize), ("offset", offset)])
+                .bearer_auth(&token).send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("Spotify no permitió leer esta playlist ({}).", resp.status()));
+            }
+            let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+            match Self::append_playlist_page(&body, &mut tracks)? {
+                Some(count) => offset += count,
+                None => break,
+            }
         }
-        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-        let tracks = body
-            .get("items")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        item.get("track")
-                            .or_else(|| item.get("item"))
-                            .and_then(Self::parse_track)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         Ok(tracks)
+    }
+
+    fn append_playlist_page(body: &Value, tracks: &mut Vec<TrackInfo>) -> Result<Option<usize>, String> {
+        let items = body["items"].as_array().ok_or("Spotify no devolvió los elementos de la playlist.")?;
+        tracks.extend(items.iter().filter_map(|entry| {
+            Self::parse_track(&entry["item"]).or_else(|| Self::parse_track(&entry["track"]))
+        }));
+        match body.get("next") {
+            Some(Value::Null) => Ok(None),
+            Some(Value::String(_)) if !items.is_empty() => Ok(Some(items.len())),
+            _ => Err("Spotify devolvió una paginación no válida.".into()),
+        }
     }
 
     pub async fn get_liked_tracks(&self) -> Result<Vec<TrackInfo>, String> {

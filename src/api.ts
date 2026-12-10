@@ -235,8 +235,6 @@ export const api = {
     safeInvoke<void>("spotify_logout", undefined, () => {
       previewConnected = false;
     }),
-  spotifyConnectBuiltinPlayer: () =>
-    safeInvoke<boolean>("spotify_connect_builtin_player", undefined, () => true),
   spotifySearch: (query: string) =>
     safeInvoke<SearchResults>("spotify_search", { query }, () => ({
       tracks: DEMO_TRACKS.filter(

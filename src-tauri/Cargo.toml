@@ -1,12 +1,12 @@
 [package]
-name = "sona"
+name = "rustify"
 version = "1.0.0"
-description = "Sona — Minimalist Rust Spotify desktop client integrated with Wallpaper Engine"
-authors = ["Sona"]
+description = "Rustify — Minimalist Rust Spotify desktop client integrated with Wallpaper Engine"
+authors = ["Rustify"]
 edition = "2021"
 
 [lib]
-name = "sona_lib"
+name = "rustify_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
