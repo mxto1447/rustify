@@ -4,7 +4,7 @@ Reproductor de escritorio para Windows construido con Tauri y Rust. Combina Spot
 
 ## Ejecutable para Windows
 
-El repositorio incluye la versión **v1** para Windows x64 en `releases/v1/`. Ejecuta `sona.exe` desde esa carpeta y conserva `sona_lib.dll` junto al ejecutable. Esta compilación se generó en modo release y sin instalador.
+Para ejecutar esta versión, usa `Abrir Rustify.bat` con los requisitos de compilación instalados. Las nuevas compilaciones generan `rustify.exe`. `releases/v1/` conserva la distribución histórica con el nombre Sona; no contiene los cambios de esta versión.
 
 ## Funciones
 
@@ -24,7 +24,8 @@ Algunas funciones dependen de Spotify Desktop, una sesión de Spotify válida o 
 flowchart LR
   UI[React + TypeScript\nVite] --> API[src/api.ts\nTauri invoke]
   API --> CMD[Comandos Tauri\nsrc-tauri/src/lib.rs]
-  CMD --> SPOTIFY[Spotify Web API\nOAuth PKCE]
+  CMD --> SPOTIFY[Spotify Web API\nPermiso de biblioteca]
+  CMD --> SOLOIST[Spotify Soloist\nSesión y reproducción]
   CMD --> AUDIO[librespot + rodio\nAudio local]
   CMD --> WALL[Wallpaper Engine\nWin32 + servidor local]
   CMD --> WIN[Windows SMTC]
@@ -51,13 +52,7 @@ bun install
 bun run tauri build --no-bundle
 ```
 
-El build también ejecuta `tsc` y Vite. Tauri genera el binario en `src-tauri/target/release/`. Para actualizar la compilación versionada del repositorio, copia el ejecutable y la biblioteca nativa a `releases/v1/`:
-
-```powershell
-New-Item -ItemType Directory -Force releases/v1 | Out-Null
-Copy-Item src-tauri/target/release/sona.exe releases/v1/sona.exe -Force
-Copy-Item src-tauri/target/release/sona_lib.dll releases/v1/sona_lib.dll -Force
-```
+El build también ejecuta `tsc` y Vite. Tauri genera `rustify.exe` en `src-tauri/target/release/`. El identificador de instalación se conserva por compatibilidad y la carpeta de ajustes antigua se migra a `Rustify`.
 
 Para compilar los recursos del instalador de Tauri en vez de solo el ejecutable:
 
@@ -73,7 +68,9 @@ bun run tauri dev
 
 ## Configuración de Spotify
 
-La integración de Spotify Web API necesita un Client ID configurado desde la aplicación y las URI de redirección permitidas por Spotify para el flujo OAuth que usa el proyecto. Las funciones que leen Spotify Desktop mediante SMTC pueden funcionar sin esa configuración. No publiques credenciales personales ni tokens.
+1. Obtén tu clave personal de [Spotify Soloist](https://developer.spotify.com/documentation/soloist) y pulsa **Iniciar sesión con Spotify** en Rustify. No introduzcas tu contraseña.
+2. Desde tu cuenta en la aplicación Spotify, selecciona **Rustify Soloist** en la lista de dispositivos de la misma red. La aplicación requiere este emparejamiento incluso para usar archivos locales.
+3. Para consultar playlists privadas, ve a **Ajustes** y autoriza la biblioteca con esa misma cuenta en Spotify. Soloist no ofrece una operación para leer playlists ni expone la identidad de la cuenta emparejada. Este permiso de Web API usa el Client ID de tu aplicación personal y su URI de redirección registrada; no sustituye al emparejamiento. Rustify conserva el token en memoria, por lo que tendrás que autorizar la biblioteca de nuevo al reiniciar.
 
 ## Estructura
 

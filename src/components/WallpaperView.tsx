@@ -95,7 +95,7 @@ export const WallpaperView: React.FC<Props> = ({
     {
       id: "independent_wallpaper",
       title: "Fondo Independiente",
-      desc: "Elige cualquier fondo de tu biblioteca de Wallpaper Engine solo para Sona.",
+      desc: "Elige cualquier fondo de tu biblioteca de Wallpaper Engine solo para Rustify.",
     },
     {
       id: "custom_file",
@@ -383,7 +383,7 @@ export const WallpaperView: React.FC<Props> = ({
                         })
                       }
                     >
-                      {isSelectedInApp ? "Activo aquí" : "Usar en Sona"}
+                      {isSelectedInApp ? "Activo aquí" : "Usar en Rustify"}
                     </button>
                     {weStatus?.installed && (
                       <button

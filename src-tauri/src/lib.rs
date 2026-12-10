@@ -99,17 +99,14 @@ async fn soloist_start(
 async fn soloist_stop(state: State<'_, AppState>) -> Result<SoloistStatus, String> {
     {
         if let Ok(mut guard) = state.settings.write() {
-            if guard.playback_engine == "soloist" {
-                guard.playback_engine = if state.native_player.has_cached_credentials() {
-                    "builtin".to_string()
-                } else {
-                    String::new()
-                };
-                let _ = config::save_settings(&guard);
-            }
+            guard.playback_engine.clear();
+            guard.soloist_api_key.clear();
+            config::save_settings(&guard)?;
         }
     }
-    Ok(state.soloist.stop().await)
+    let status = state.soloist.stop().await;
+    state.spotify.logout().await?;
+    Ok(status)
 }
 
 #[tauri::command]
@@ -129,23 +126,6 @@ async fn soloist_activate(state: State<'_, AppState>) -> Result<SoloistStatus, S
         .map(|s| s.soloist_exe_path.clone())
         .unwrap_or_default();
     Ok(state.soloist.status(&exe_path).await)
-}
-
-#[tauri::command]
-async fn spotify_connect_builtin_player(state: State<'_, AppState>) -> Result<bool, String> {
-    let token = state.spotify.start_librespot_oauth_token().await?;
-    let _ = state.soloist.stop().await;
-    state
-        .native_player
-        .connect_with_playback_token(&token)
-        .await?;
-    {
-        if let Ok(mut guard) = state.settings.write() {
-            guard.playback_engine = "builtin".to_string();
-            let _ = config::save_settings(&guard);
-        }
-    }
-    Ok(true)
 }
 
 #[tauri::command]
@@ -394,6 +374,9 @@ async fn spotify_login(
     client_secret: Option<String>,
     redirect_uri: Option<String>,
 ) -> Result<(String, Option<String>), String> {
+    if !state.soloist.is_paired().await {
+        return Err("Vincula tu cuenta con Spotify Soloist antes de autorizar la biblioteca.".into());
+    }
     {
         if let Ok(mut guard) = state.settings.write() {
             guard.spotify_client_id = client_id.trim().to_string();
@@ -414,13 +397,10 @@ async fn spotify_login(
         .start_oauth_pkce(client_id, client_secret, redirect_uri)
         .await?;
 
-    // Warm up native Rust librespot audio engine immediately in background
-    let player_clone = state.native_player.clone();
-    let tok = tokens.access_token.clone();
-    let cid = tokens.client_id.clone();
-    tokio::spawn(async move {
-        let _ = player_clone.ensure_connected(&tok, &cid).await;
-    });
+    if !state.soloist.is_paired().await {
+        state.spotify.logout().await?;
+        return Err("La sesión de Soloist terminó durante la autorización.".into());
+    }
 
     Ok((
         tokens
@@ -689,7 +669,6 @@ pub fn run() {
     let settings = config::load_settings();
     let initial_soloist_key = settings.soloist_api_key.clone();
     let initial_soloist_exe = settings.soloist_exe_path.clone();
-    let initial_engine = settings.playback_engine.clone();
     let media_state = MediaServerState::default();
     let app_state = AppState {
         settings: RwLock::new(settings),
@@ -722,13 +701,10 @@ pub fn run() {
             let soloist_handle = app.handle().clone();
             let solo_key = initial_soloist_key.clone();
             let solo_exe = initial_soloist_exe.clone();
-            let engine_pref = initial_engine.clone();
             tauri::async_runtime::spawn(async move {
                 let st = soloist_handle.state::<AppState>();
-                if engine_pref != "builtin" && !solo_key.trim().is_empty() {
+                if !solo_key.trim().is_empty() {
                     let _ = st.soloist.start(&solo_key, &solo_exe).await;
-                } else if st.native_player.has_cached_credentials() {
-                    let _ = st.native_player.ensure_connected("", "").await;
                 }
             });
 
@@ -769,7 +745,6 @@ pub fn run() {
             spotify_play_track,
             spotify_play_uri,
             spotify_set_liked,
-            spotify_connect_builtin_player,
             soloist_status,
             soloist_start,
             soloist_stop,

@@ -28,13 +28,11 @@ interface Props {
   spotifyConnected: boolean;
   spotifyUser: string | null;
   spotifyProduct: string | null;
-  builtinReady: boolean;
   soloistApiKey: string;
   soloistExePath: string;
   soloistStatus: SoloistStatus | null;
   onLogin: (clientId: string, clientSecret: string, redirectUri: string) => Promise<void>;
   onLogout: () => Promise<void>;
-  onConnectBuiltin: () => Promise<void>;
   onStartSoloist: (apiKey: string, exePath: string) => Promise<void>;
   onStopSoloist: () => Promise<void>;
   onActivateSoloist: () => Promise<void>;
@@ -48,27 +46,23 @@ export const SettingsView: React.FC<Props> = ({
   spotifyConnected,
   spotifyUser,
   spotifyProduct,
-  builtinReady,
   soloistApiKey,
   soloistExePath,
   soloistStatus,
   onLogin,
   onLogout,
-  onConnectBuiltin,
   onStartSoloist,
   onStopSoloist,
   onActivateSoloist,
   onOpenSpotifyDesktop,
 }) => {
   const [inputCid, setInputCid] = useState(clientId);
-  const [inputSecret, setInputSecret] = useState(clientSecret);
   const [inputRedirect, setInputRedirect] = useState(
     redirectUri || "http://127.0.0.1:5173/callback"
   );
   const [inputSoloKey, setInputSoloKey] = useState(soloistApiKey);
   const [inputSoloExe, setInputSoloExe] = useState(soloistExePath);
   const [busy, setBusy] = useState(false);
-  const [builtinBusy, setBuiltinBusy] = useState(false);
   const [soloBusy, setSoloBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -76,9 +70,6 @@ export const SettingsView: React.FC<Props> = ({
     if (clientId) setInputCid(clientId);
   }, [clientId]);
 
-  useEffect(() => {
-    if (clientSecret) setInputSecret(clientSecret);
-  }, [clientSecret]);
 
   useEffect(() => {
     if (redirectUri) setInputRedirect(redirectUri);
@@ -113,18 +104,9 @@ export const SettingsView: React.FC<Props> = ({
   const handleConnect = async () => {
     setBusy(true);
     try {
-      await onLogin(inputCid, inputSecret, inputRedirect);
+      await onLogin(inputCid, "", inputRedirect);
     } finally {
       setBusy(false);
-    }
-  };
-
-  const handleBuiltin = async () => {
-    setBuiltinBusy(true);
-    try {
-      await onConnectBuiltin();
-    } finally {
-      setBuiltinBusy(false);
     }
   };
 
@@ -151,42 +133,13 @@ export const SettingsView: React.FC<Props> = ({
       <div className="view-header">
         <div>
           <div className="view-eyebrow">Configuración</div>
-          <h2 className="view-title">Ajustes y Motores de Audio</h2>
+          <h2 className="view-title">Cuenta y reproducción</h2>
           <p className="view-subtitle">
-            Arquitectura idéntica a Spotifast: tu propia app para catálogo y playlists, más reproducción local nativa por <strong>librespot</strong> o <strong>Spotify Soloist</strong>.
+            Spotify Soloist conecta tu cuenta al reproductor. Para ver tus playlists privadas, autoriza la biblioteca con esa misma cuenta.
           </p>
         </div>
       </div>
 
-      {/* Engine 1: Built-in Native Rust Player (librespot) */}
-      <div className="glass-panel" style={{ marginBottom: 16 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14 }}>
-          <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 15 }}>
-              <Cpu size={17} color="#E05A36" />
-              Reproductor Integrado en Rust (librespot · 320 kbps)
-            </div>
-            <p style={{ fontSize: 13, color: "var(--ink-secondary)", marginTop: 6, lineHeight: 1.5 }}>
-              Reproduce directamente por tus altavoces sin abrir Spotify Desktop ni emparejar dispositivos en red local. Requiere Spotify Premium.
-            </p>
-          </div>
-          <button
-            type="button"
-            className={`glass-btn ${builtinReady && !soloistStatus?.paired ? "active" : "primary"}`}
-            disabled={builtinBusy}
-            onClick={() => void handleBuiltin()}
-          >
-            {builtinBusy ? <Loader2 size={14} className="spin" /> : <Headphones size={14} />}
-            {builtinBusy
-              ? "Autorizando..."
-              : builtinReady
-                ? "Activo · Reconectar"
-                : "Activar en 1 clic"}
-          </button>
-        </div>
-      </div>
-
-      {/* Engine 2: Official Spotify Soloist */}
       <div className="glass-panel" style={{ marginBottom: 16 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 8 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 15 }}>
@@ -322,7 +275,7 @@ export const SettingsView: React.FC<Props> = ({
                   onClick={() => void handleStopSoloist()}
                 >
                   <Square size={13} fill="currentColor" />
-                  Apagar Soloist
+                  Cerrar sesión en Rustify
                 </button>
               </>
             )}
@@ -348,7 +301,7 @@ export const SettingsView: React.FC<Props> = ({
           )}
         </div>
         <p style={{ fontSize: 13, color: "var(--ink-secondary)", lineHeight: 1.55, marginBottom: 14 }}>
-          Usa el Client ID de tu app personal para consultar tu biblioteca y buscar canciones sin errores 429.
+          Soloist controla la reproducción. Autoriza en Spotify la lectura de tu biblioteca con la misma cuenta que vinculaste al reproductor.
         </p>
 
         {spotifyConnected ? (
@@ -402,14 +355,6 @@ export const SettingsView: React.FC<Props> = ({
             />
 
             <div style={{ display: "flex", gap: 8 }}>
-              <input
-                type="password"
-                className="text-input"
-                value={inputSecret}
-                onChange={(e) => setInputSecret(e.target.value)}
-                placeholder="Client Secret (opcional)"
-                style={{ fontFamily: "var(--font-mono)", fontSize: 12.5 }}
-              />
               <button
                 type="button"
                 className="glass-btn primary"
@@ -417,7 +362,7 @@ export const SettingsView: React.FC<Props> = ({
                 onClick={() => void handleConnect()}
               >
                 <LogIn size={14} />
-                {busy ? "Esperando..." : "Conectar"}
+                {busy ? "Esperando a Spotify…" : "Autorizar biblioteca"}
               </button>
             </div>
           </div>

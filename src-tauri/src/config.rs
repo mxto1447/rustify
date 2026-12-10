@@ -4,7 +4,16 @@ use std::path::PathBuf;
 
 pub fn app_data_dir() -> PathBuf {
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("Sona");
+    let dir = base.join("Rustify");
+    let legacy = base.join("Sona");
+    if !dir.exists() && legacy.is_dir() {
+        if let Err(error) = fs::rename(&legacy, &dir) {
+            if !dir.is_dir() {
+                eprintln!("No se pudieron migrar los ajustes a Rustify: {error}");
+                return legacy;
+            }
+        }
+    }
     let _ = fs::create_dir_all(&dir);
     dir
 }

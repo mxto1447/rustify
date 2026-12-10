@@ -1,6 +1,6 @@
 @echo off
 title Rustify — Cliente de Spotify en Rust
-set "EXE=%~dp0src-tauri\target\release\sona.exe"
+set "EXE=%~dp0src-tauri\target\release\rustify.exe"
 if exist "%EXE%" (
     start "" "%EXE%"
     exit /b 0
