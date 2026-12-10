@@ -4,7 +4,7 @@ Reproductor de escritorio para Windows construido con Tauri y Rust. Combina Spot
 
 ## Ejecutable para Windows
 
-El repositorio incluye el binario x64 compilado en `artifacts/windows-x64/`. Ejecuta `sona.exe` desde esa carpeta y conserva `sona_lib.dll` junto al ejecutable. Esta compilación se generó en Windows x64 en modo release y sin instalador.
+El repositorio incluye la versión **v1** para Windows x64 en `releases/v1/`. Ejecuta `sona.exe` desde esa carpeta y conserva `sona_lib.dll` junto al ejecutable. Esta compilación se generó en modo release y sin instalador.
 
 ## Funciones
 
@@ -39,8 +39,7 @@ flowchart LR
 ## Requisitos para compilar
 
 - Windows 10/11 x64 y WebView2 Runtime.
-- Node.js LTS y npm.
-- Bun, porque los comandos de Tauri llaman `bun run build` y `bun run dev`.
+- Bun, usado para instalar dependencias, ejecutar Vite y lanzar los comandos de Tauri.
 - Rust estable con el target MSVC de 64 bits y las herramientas de compilación de C++ de Visual Studio.
 
 ## Compilación
@@ -48,22 +47,28 @@ flowchart LR
 Desde la raíz del repositorio, instala las dependencias y compila el ejecutable nativo:
 
 ```powershell
-npm ci
-npm run tauri build -- --no-bundle
+bun install
+bun run tauri build --no-bundle
 ```
 
-El build también ejecuta `tsc` y Vite. El ejecutable se genera en `src-tauri/target/release/sona.exe`; deja `sona_lib.dll` en el mismo directorio al distribuir esa compilación.
+El build también ejecuta `tsc` y Vite. Tauri genera el binario en `src-tauri/target/release/`. Para actualizar la compilación versionada del repositorio, copia el ejecutable y la biblioteca nativa a `releases/v1/`:
+
+```powershell
+New-Item -ItemType Directory -Force releases/v1 | Out-Null
+Copy-Item src-tauri/target/release/sona.exe releases/v1/sona.exe -Force
+Copy-Item src-tauri/target/release/sona_lib.dll releases/v1/sona_lib.dll -Force
+```
 
 Para compilar los recursos del instalador de Tauri en vez de solo el ejecutable:
 
 ```powershell
-npm run tauri build
+bun run tauri build
 ```
 
 Para iniciar el modo de desarrollo:
 
 ```powershell
-npm run tauri dev
+bun run tauri dev
 ```
 
 ## Configuración de Spotify
@@ -77,7 +82,7 @@ src/                         Interfaz React, componentes y audio web
 src-tauri/src/               Backend Rust y comandos Tauri
 src-tauri/capabilities/      Permisos de la aplicación Tauri
 src-tauri/icons/             Iconos de Windows y Tauri
-artifacts/windows-x64/       Ejecutable y biblioteca nativa compilados
+releases/v1/                 Ejecutable y biblioteca nativa compilados
 ```
 
 ## Estado y distribución
