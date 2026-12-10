@@ -129,9 +129,7 @@ const NowPlayingViewInner: React.FC<Props> = ({
           const x = i * (barW + gap);
           const y = visualizerStyle === "halo" ? (cssH - h) / 2 : cssH - h;
           ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${0.38 + s * 0.55})`;
-          ctx.beginPath();
-          ctx.roundRect(x, y, barW, h, 999);
-          ctx.fill();
+          ctx.fillRect(x, y, barW, h);
         }
       }
     };

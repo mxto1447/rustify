@@ -10,6 +10,161 @@ interface Props {
   paused?: boolean;
 }
 
+/**
+ * Renders a static image once onto a tiny low-res canvas with one-shot blur,
+ * eliminating continuous full-screen CSS Gaussian blur shaders on the GPU (0% idle GPU).
+ */
+const StaticBlurredImage: React.FC<{
+  src: string;
+  blurPx: number;
+  alt?: string;
+}> = React.memo(({ src, blurPx, alt = "" }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [fallbackImg, setFallbackImg] = useState(false);
+
+  useEffect(() => {
+    setFallbackImg(false);
+    if (!src || blurPx <= 0) return;
+
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.decoding = "async";
+    img.onload = () => {
+      if (cancelled) return;
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const w = blurPx >= 10 ? 256 : 384;
+      const h = blurPx >= 10 ? 144 : 216;
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d", { alpha: false });
+      if (!ctx) {
+        setFallbackImg(true);
+        return;
+      }
+      const scale = Math.max(w / Math.max(1, img.naturalWidth), h / Math.max(1, img.naturalHeight));
+      const dw = img.naturalWidth * scale;
+      const dh = img.naturalHeight * scale;
+      const dx = (w - dw) * 0.5;
+      const dy = (h - dh) * 0.5;
+      const scaledBlur = Math.max(1, (blurPx * w) / 1280);
+      ctx.filter = `blur(${scaledBlur.toFixed(1)}px)`;
+      const pad = Math.ceil(scaledBlur * 2);
+      ctx.drawImage(img, dx - pad, dy - pad, dw + pad * 2, dh + pad * 2);
+      ctx.filter = "none";
+    };
+    img.onerror = () => {
+      if (!cancelled) setFallbackImg(true);
+    };
+    img.src = src;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [src, blurPx]);
+
+  if (blurPx <= 0 || fallbackImg) {
+    return <img className="bg-image" src={src} decoding="async" alt={alt} />;
+  }
+
+  return <canvas ref={canvasRef} className="bg-image" aria-hidden="true" />;
+});
+
+/**
+ * Plays background video without triggering 100% 3D GPU load:
+ * when blur > 0, composites onto a tiny 224x126 canvas at 15 FPS instead of
+ * running a full-screen 4K Gaussian blur shader at 60-240 Hz VSync.
+ */
+const LowGpuVideoBackground: React.FC<{
+  src: string;
+  blurPx: number;
+  paused: boolean;
+}> = React.memo(({ src, blurPx, paused }) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (paused) {
+      if (!vid.paused) vid.pause();
+    } else if (vid.paused) {
+      void vid.play().catch(() => {});
+    }
+  }, [paused, src]);
+
+  useEffect(() => {
+    if (paused || blurPx <= 0) return;
+    const vid = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!vid || !canvas) return;
+
+    const w = 224;
+    const h = 126;
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (!ctx) return;
+
+    const scaledBlur = Math.max(1, (blurPx * w) / 1280);
+    const pad = Math.ceil(scaledBlur * 2);
+
+    const drawTick = () => {
+      if (vid.paused || vid.ended || vid.readyState < 2) return;
+      ctx.filter = `blur(${scaledBlur.toFixed(1)}px)`;
+      ctx.drawImage(vid, -pad, -pad, w + pad * 2, h + pad * 2);
+    };
+
+    drawTick();
+    const id = window.setInterval(drawTick, 66); // 15 FPS cap on tiny 224x126 surface
+    return () => window.clearInterval(id);
+  }, [src, blurPx, paused]);
+
+  if (blurPx <= 0) {
+    return (
+      <div className="bg-media-wrap">
+        <video
+          ref={videoRef}
+          key={src}
+          className="bg-video"
+          src={src}
+          preload="metadata"
+          autoPlay={!paused}
+          loop
+          muted
+          playsInline
+          disablePictureInPicture
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-media-wrap">
+      <video
+        ref={videoRef}
+        key={src}
+        src={src}
+        preload="metadata"
+        autoPlay={!paused}
+        loop
+        muted
+        playsInline
+        disablePictureInPicture
+        style={{
+          position: "absolute",
+          width: 1,
+          height: 1,
+          opacity: 0,
+          pointerEvents: "none",
+        }}
+      />
+      <canvas ref={canvasRef} className="bg-image" aria-hidden="true" />
+    </div>
+  );
+});
+
 const BackgroundLayerInner: React.FC<Props> = ({
   mediaPort,
   settings,
@@ -20,7 +175,6 @@ const BackgroundLayerInner: React.FC<Props> = ({
   const [liveSrc, setLiveSrc] = useState<string | null>(null);
   const activeUrlRef = useRef<string | null>(null);
   const lastEtagRef = useRef<string | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   // Determine which WallpaperItem is currently active for the background
   const resolvedWallpaper: WallpaperItem | null = (() => {
@@ -41,17 +195,6 @@ const BackgroundLayerInner: React.FC<Props> = ({
     return null;
   })();
 
-  // Pause HTML5 background video decoding completely when window is hidden or occluded
-  useEffect(() => {
-    const vid = videoRef.current;
-    if (!vid) return;
-    if (paused) {
-      if (!vid.paused) vid.pause();
-    } else if (vid.paused) {
-      void vid.play().catch(() => {});
-    }
-  }, [paused, settings.mode, settings.custom_file_path, resolvedWallpaper?.id]);
-
   const shouldPollLiveScene =
     !paused &&
     mediaPort > 0 &&
@@ -60,11 +203,10 @@ const BackgroundLayerInner: React.FC<Props> = ({
     weStatus?.running &&
     resolvedWallpaper?.wallpaper_type === "scene";
 
-  // Adaptive ETag-aware live capture for Wallpaper Engine 3D/2D Scene wallpapers
+  // Low-frequency ETag-aware live capture (pre-blurred in Rust -> 0% CSS GPU shader load)
   useEffect(() => {
     if (!shouldPollLiveScene) {
       if (paused) {
-        // Keep last frame still while hidden, zero polling
         return;
       }
       if (activeUrlRef.current) {
@@ -99,7 +241,7 @@ const BackgroundLayerInner: React.FC<Props> = ({
           const etag = resp.headers.get("etag");
           if (etag) lastEtagRef.current = etag;
           const blob = await resp.blob();
-          if (!cancelled && blob.size > 1000) {
+          if (!cancelled && blob.size > 500) {
             consecutiveBlank = 0;
             consecutiveStatic = 0;
             const url = URL.createObjectURL(blob);
@@ -114,7 +256,7 @@ const BackgroundLayerInner: React.FC<Props> = ({
           consecutiveStatic = Math.min(10, consecutiveStatic + 1);
         } else if (resp.status === 204) {
           consecutiveBlank += 1;
-          if (consecutiveBlank >= 4) {
+          if (consecutiveBlank >= 3) {
             setLiveSrc(null);
           }
         }
@@ -123,14 +265,13 @@ const BackgroundLayerInner: React.FC<Props> = ({
       }
 
       if (!cancelled) {
+        // Gentle cadence prevents PrintWindow from stressing DWM/3D GPU
         const delay =
-          consecutiveBlank >= 4
-            ? 3000
-            : consecutiveStatic >= 4
-              ? 1200
-              : settings.blur_px >= 8
-                ? 250
-                : 165;
+          consecutiveBlank >= 3
+            ? 4500
+            : consecutiveStatic >= 3
+              ? 2800
+              : 1400;
         timer = window.setTimeout(tick, delay);
       }
     };
@@ -152,21 +293,6 @@ const BackgroundLayerInner: React.FC<Props> = ({
     };
   }, []);
 
-  // 4x optical downsampling when blurred cuts GPU Gaussian blur pixels & VRAM by 16x
-  const subsampled = settings.blur_px >= 6;
-  const blurStyle: React.CSSProperties = subsampled
-    ? {
-        width: "26%",
-        height: "26%",
-        inset: 0,
-        transform: "scale(4)",
-        transformOrigin: "top left",
-        filter: `blur(${Math.max(1.5, settings.blur_px / 4).toFixed(1)}px)`,
-      }
-    : {
-        filter: settings.blur_px > 0 ? `blur(${settings.blur_px}px)` : "none",
-      };
-
   const renderMedia = () => {
     if (settings.mode === "ambient_glass" || !mediaPort) {
       return <div className="bg-ambient-mesh" />;
@@ -176,26 +302,16 @@ const BackgroundLayerInner: React.FC<Props> = ({
       const url = mediaFileUrl(mediaPort, settings.custom_file_path);
       if (settings.custom_file_kind === "video") {
         return (
-          <div className="bg-media-wrap" style={blurStyle}>
-            <video
-              ref={videoRef}
-              key={url}
-              className="bg-video"
-              src={url}
-              autoPlay={!paused}
-              loop
-              muted
-              playsInline
-            />
-          </div>
+          <LowGpuVideoBackground
+            src={url}
+            blurPx={settings.blur_px}
+            paused={paused}
+          />
         );
       }
       return (
-        <div
-          className={`bg-media-wrap ${settings.subtle_motion ? "motion-active" : ""}`}
-          style={blurStyle}
-        >
-          <img className="bg-image" src={url} decoding="async" alt="" />
+        <div className="bg-media-wrap">
+          <StaticBlurredImage src={url} blurPx={settings.blur_px} />
         </div>
       );
     }
@@ -208,29 +324,22 @@ const BackgroundLayerInner: React.FC<Props> = ({
     if (resolvedWallpaper.wallpaper_type === "video" && resolvedWallpaper.file_path) {
       const videoUrl = mediaFileUrl(mediaPort, resolvedWallpaper.file_path);
       return (
-        <div className="bg-media-wrap" style={blurStyle}>
-          <video
-            ref={videoRef}
-            key={videoUrl}
-            className="bg-video"
-            src={videoUrl}
-            autoPlay={!paused}
-            loop
-            muted
-            playsInline
-          />
-        </div>
+        <LowGpuVideoBackground
+          src={videoUrl}
+          blurPx={settings.blur_px}
+          paused={paused}
+        />
       );
     }
 
-    // Native Web Wallpaper (HTML/JS/Canvas) — unmounted when hidden to drop iframe CPU/RAM to 0
+    // Native Web Wallpaper (HTML/JS/Canvas) — unmounted when unfocused/hidden
     if (resolvedWallpaper.wallpaper_type === "web") {
       if (paused) {
         return <div className="bg-ambient-mesh" />;
       }
       const iframeUrl = webWallpaperUrl(mediaPort, resolvedWallpaper);
       return (
-        <div className="bg-media-wrap" style={blurStyle}>
+        <div className="bg-media-wrap">
           <iframe
             key={iframeUrl}
             className="bg-iframe"
@@ -242,29 +351,27 @@ const BackgroundLayerInner: React.FC<Props> = ({
       );
     }
 
-    // Scene Wallpaper: Live WorkerW capture when active & available, backed seamlessly by animated GIF / high-res preview
-    const previewPath =
-      resolvedWallpaper.animated_preview_path ?? resolvedWallpaper.preview_path;
+    // Scene Wallpaper: pre-blurred Rust live capture or one-shot blurred preview (0% CSS GPU filter)
+    const previewPath = resolvedWallpaper.preview_path ?? resolvedWallpaper.animated_preview_path;
     const previewUrl = mediaFileUrl(mediaPort, previewPath);
 
     return (
-      <div
-        className={`bg-media-wrap ${!liveSrc && settings.subtle_motion ? "motion-active" : ""}`}
-        style={blurStyle}
-      >
-        {previewUrl ? (
-          <img className="bg-image" src={previewUrl} decoding="async" alt={resolvedWallpaper.title} />
-        ) : (
-          <div className="bg-ambient-mesh" />
-        )}
-        {liveSrc && (
+      <div className="bg-media-wrap">
+        {liveSrc ? (
           <img
             className="bg-image"
             src={liveSrc}
             decoding="async"
             alt="Wallpaper Engine Live"
-            style={{ position: "absolute", inset: 0 }}
           />
+        ) : previewUrl ? (
+          <StaticBlurredImage
+            src={previewUrl}
+            blurPx={settings.blur_px}
+            alt={resolvedWallpaper.title}
+          />
+        ) : (
+          <div className="bg-ambient-mesh" />
         )}
       </div>
     );

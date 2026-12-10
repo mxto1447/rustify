@@ -44,17 +44,20 @@ mod win_impl {
     struct CaptureScratch {
         bgra: Vec<u8>,
         rgb: Vec<u8>,
+        blur_tmp: Vec<u8>,
     }
 
     static SCRATCH: Mutex<CaptureScratch> = Mutex::new(CaptureScratch {
         bgra: Vec::new(),
         rgb: Vec::new(),
+        blur_tmp: Vec::new(),
     });
 
     pub fn release_capture_buffers() {
         if let Ok(mut guard) = SCRATCH.lock() {
             guard.bgra = Vec::new();
             guard.rgb = Vec::new();
+            guard.blur_tmp = Vec::new();
         }
     }
 
@@ -202,7 +205,60 @@ mod win_impl {
         hash
     }
 
-    pub fn capture_wallpaper_frame(max_width: u32, prev_etag: Option<&str>) -> LiveFrameOutcome {
+    fn fast_box_blur_rgb(rgb: &mut [u8], tmp: &mut Vec<u8>, w: usize, h: usize, radius: usize) {
+        if radius == 0 || w < 3 || h < 3 {
+            return;
+        }
+        let needed = w * h * 3;
+        if tmp.len() != needed {
+            tmp.resize(needed, 0);
+        }
+        let r = radius.min(w / 2).min(h / 2).max(1);
+        let diam = (r * 2 + 1) as u32;
+
+        // Horizontal pass: rgb -> tmp
+        for y in 0..h {
+            let row = y * w * 3;
+            for x in 0..w {
+                let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
+                for k in 0..=(r * 2) {
+                    let sx = (x + k).saturating_sub(r).min(w - 1);
+                    let idx = row + sx * 3;
+                    sr += rgb[idx] as u32;
+                    sg += rgb[idx + 1] as u32;
+                    sb += rgb[idx + 2] as u32;
+                }
+                let out = row + x * 3;
+                tmp[out] = (sr / diam) as u8;
+                tmp[out + 1] = (sg / diam) as u8;
+                tmp[out + 2] = (sb / diam) as u8;
+            }
+        }
+
+        // Vertical pass: tmp -> rgb
+        for x in 0..w {
+            for y in 0..h {
+                let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
+                for k in 0..=(r * 2) {
+                    let sy = (y + k).saturating_sub(r).min(h - 1);
+                    let idx = (sy * w + x) * 3;
+                    sr += tmp[idx] as u32;
+                    sg += tmp[idx + 1] as u32;
+                    sb += tmp[idx + 2] as u32;
+                }
+                let out = (y * w + x) * 3;
+                rgb[out] = (sr / diam) as u8;
+                rgb[out + 1] = (sg / diam) as u8;
+                rgb[out + 2] = (sb / diam) as u8;
+            }
+        }
+    }
+
+    pub fn capture_wallpaper_frame(
+        max_width: u32,
+        blur_px: u32,
+        prev_etag: Option<&str>,
+    ) -> LiveFrameOutcome {
         let Some(hwnd_raw) = find_wallpaper_hwnd() else {
             return LiveFrameOutcome::Empty;
         };
@@ -277,6 +333,7 @@ mod win_impl {
                     let CaptureScratch {
                         ref mut bgra,
                         ref mut rgb,
+                        ref mut blur_tmp,
                     } = *guard;
                     if bgra.len() != needed_bgra {
                         bgra.resize(needed_bgra, 0);
@@ -293,7 +350,9 @@ mod win_impl {
                     );
 
                     if lines > 0 {
-                        let etag = format!("\"{:016x}\"", fast_frame_hash(bgra, dst_w as usize, dst_h as usize));
+                        let raw_hash = fast_frame_hash(bgra, dst_w as usize, dst_h as usize)
+                            ^ ((blur_px as u64) << 32);
+                        let etag = format!("\"{:016x}\"", raw_hash);
                         if prev_etag == Some(etag.as_str()) {
                             LiveFrameOutcome::Unchanged { etag }
                         } else {
@@ -318,8 +377,25 @@ mod win_impl {
 
                             // Reject completely black frames (e.g., Wallpaper Engine paused or exclusive swapchain)
                             if non_black * 100 >= total_pixels {
-                                let mut out = Vec::with_capacity(32 * 1024);
-                                let quality = if dst_w <= 640 { 72 } else { 78 };
+                                if blur_px > 0 {
+                                    let radius = ((blur_px as usize + 2) / 4).clamp(1, 8);
+                                    fast_box_blur_rgb(
+                                        rgb,
+                                        blur_tmp,
+                                        dst_w as usize,
+                                        dst_h as usize,
+                                        radius,
+                                    );
+                                    fast_box_blur_rgb(
+                                        rgb,
+                                        blur_tmp,
+                                        dst_w as usize,
+                                        dst_h as usize,
+                                        radius,
+                                    );
+                                }
+                                let mut out = Vec::with_capacity(24 * 1024);
+                                let quality = if dst_w <= 480 { 70 } else { 76 };
                                 let mut enc = JpegEncoder::new_with_quality(&mut out, quality);
                                 if enc
                                     .encode(rgb, dst_w as u32, dst_h as u32, ExtendedColorType::Rgb8)
@@ -370,6 +446,10 @@ pub fn find_wallpaper_hwnd() -> Option<isize> {
 pub fn release_capture_buffers() {}
 
 #[cfg(not(windows))]
-pub fn capture_wallpaper_frame(_max_width: u32, _prev_etag: Option<&str>) -> LiveFrameOutcome {
+pub fn capture_wallpaper_frame(
+    _max_width: u32,
+    _blur_px: u32,
+    _prev_etag: Option<&str>,
+) -> LiveFrameOutcome {
     LiveFrameOutcome::Empty
 }
