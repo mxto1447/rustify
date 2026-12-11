@@ -44,7 +44,6 @@ pub async fn start_media_server(state: MediaServerState) -> Result<u16, String> 
         .route("/web-wallpaper/{id}/{*rel}", get(serve_web_wallpaper_file))
         .route("/live-wallpaper/frame", get(serve_live_frame))
         .route("/ytm-stream/{video_id}", get(serve_ytm_stream))
-        .route("/ytm-embed", get(serve_ytm_embed))
         .layer(cors)
         .with_state(state);
 
@@ -155,7 +154,10 @@ async fn serve_ytm_stream(
 
         let mut req = crate::youtube_music::ytm_stream_client()
             .get(&resolved.url)
-            .header("User-Agent", &resolved.user_agent);
+            .header("User-Agent", &resolved.user_agent)
+            .header("Accept-Encoding", "identity")
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/");
 
         if let Some(range) = compute_upstream_range(client_range.as_deref(), resolved.content_length) {
             req = req.header(header::RANGE, range);
@@ -202,138 +204,6 @@ async fn serve_ytm_stream(
     }
 
     StatusCode::BAD_GATEWAY.into_response()
-}
-
-const YTM_EMBED_HTML: &str = r#"<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="referrer" content="strict-origin-when-cross-origin" />
-  <style>
-    html, body, #player { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
-  </style>
-</head>
-<body>
-  <div id="player"></div>
-  <script>
-    let player = null;
-    let ready = false;
-    let pendingLoad = null;
-    let pendingVolume = 80;
-    let pendingRate = 1;
-
-    function postEvt(payload) {
-      try {
-        window.parent.postMessage(Object.assign({ type: "ytm-evt" }, payload), "*");
-      } catch (_) {}
-    }
-
-    function onYouTubeIframeAPIReady() {
-      player = new YT.Player("player", {
-        width: "100%",
-        height: "100%",
-        playerVars: {
-          autoplay: 1,
-          controls: 0,
-          disablekb: 1,
-          enablejsapi: 1,
-          fs: 0,
-          iv_load_policy: 3,
-          modestbranding: 1,
-          playsinline: 1,
-          rel: 0,
-          origin: window.location.origin,
-        },
-        events: {
-          onReady: function () {
-            ready = true;
-            try {
-              player.setVolume(pendingVolume);
-              player.setPlaybackRate(pendingRate);
-            } catch (_) {}
-            postEvt({ event: "ready" });
-            if (pendingLoad) {
-              const vid = pendingLoad;
-              pendingLoad = null;
-              player.loadVideoById(vid);
-              player.playVideo();
-            }
-          },
-          onStateChange: function (ev) {
-            postEvt({
-              event: "state",
-              state: ev.data,
-              currentTime: player && player.getCurrentTime ? player.getCurrentTime() : 0,
-              duration: player && player.getDuration ? player.getDuration() : 0,
-            });
-          },
-          onError: function (ev) {
-            postEvt({ event: "error", code: ev.data });
-          },
-        },
-      });
-    }
-
-    window.onYouTubeIframeAPIReady = onYouTubeIframeAPIReady;
-
-    window.addEventListener("message", function (ev) {
-      const msg = ev.data;
-      if (!msg || msg.type !== "ytm-cmd") return;
-      if (msg.action === "volume") {
-        pendingVolume = msg.value;
-        if (ready && player) try { player.setVolume(msg.value); } catch (_) {}
-        return;
-      }
-      if (msg.action === "rate") {
-        pendingRate = msg.value;
-        if (ready && player) try { player.setPlaybackRate(msg.value); } catch (_) {}
-        return;
-      }
-      if (msg.action === "load") {
-        if (!ready || !player) {
-          pendingLoad = msg.videoId;
-        } else {
-          player.setVolume(pendingVolume);
-          player.setPlaybackRate(pendingRate);
-          player.loadVideoById(msg.videoId);
-          player.playVideo();
-        }
-        return;
-      }
-      if (!ready || !player) return;
-      try {
-        if (msg.action === "play") player.playVideo();
-        else if (msg.action === "pause") player.pauseVideo();
-        else if (msg.action === "stop") player.stopVideo();
-        else if (msg.action === "seek") player.seekTo(msg.seconds, true);
-      } catch (_) {}
-    });
-
-    setInterval(function () {
-      if (!ready || !player || !player.getPlayerState) return;
-      const st = player.getPlayerState();
-      if (st === 1 || st === 3) {
-        postEvt({
-          event: "time",
-          state: st,
-          currentTime: player.getCurrentTime ? player.getCurrentTime() : 0,
-          duration: player.getDuration ? player.getDuration() : 0,
-        });
-      }
-    }, 250);
-  </script>
-  <script src="https://www.youtube.com/iframe_api"></script>
-</body>
-</html>
-"#;
-
-async fn serve_ytm_embed() -> Response {
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-store")
-        .body(Body::from(YTM_EMBED_HTML))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn serve_web_wallpaper_file(
@@ -452,8 +322,7 @@ async fn stream_file_with_range(path: &Path, headers: &HeaderMap) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_upstream_range, serve_ytm_embed};
-    use axum::http::{header, StatusCode};
+    use super::compute_upstream_range;
 
     #[test]
     fn compute_upstream_range_respects_missing_and_open_ranges() {
@@ -470,22 +339,5 @@ mod tests {
             compute_upstream_range(Some("bytes=0-65535"), Some(2_500_000)),
             Some("bytes=0-65535".to_string())
         );
-    }
-
-    #[tokio::test]
-    async fn ytm_embed_html_contains_iframe_api() {
-        let resp = serve_ytm_embed().await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        let ct = resp
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        assert!(ct.contains("text/html"));
-        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        let html = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(html.contains("https://www.youtube.com/iframe_api"));
     }
 }

@@ -1,5 +1,20 @@
 # Cambios
 
+## [1.4.0]
+
+Motor de YouTube Music replicado directamente de **Sonora (`ytmusic-rs`)**, Radio/Auto-Mix en YouTube Music y mejoras estéticas inspiradas en Sonora.
+
+### Novedades y correcciones
+
+- **Motor nativo de YouTube Music idéntico a Sonora (`ytmusic-rs`):**
+  - Integrados los clientes InnerTube sin token `VISIONOS` (`1.02`) e `IOS_PRODUCER` (`0.147.945`) con contexto completo, `cpn` aleatorio y verificación previa por rango (`Range: bytes=0-0`) antes de confirmar la URL del stream, evitando cortes al segundo 1 y errores de reproducción en videos y canciones.
+  - Añadidas las cabeceras de streaming de Sonora (`Accept-Encoding: identity`, `Origin: https://www.youtube.com`, `Referer: https://www.youtube.com/`) en el proxy Rust `/ytm-stream/{video_id}` con soporte completo de ecualizador de 10 bandas, preamplificador, velocidad y visualizador en tiempo real.
+- **Radio y Auto-Mix en YouTube Music:**
+  - Nuevo comando `ytm_get_radio` replicando el endpoint `next` (`RDAMVM{video_id}`) de Sonora para generar colas infinitas de pistas relacionadas desde cualquier canción o video, y llenado automático de cola en segundo plano al reproducir una pista suelta.
+- **Estética y detalles de interfaz estilo Sonora:**
+  - Filtros rápidos en resultados de YouTube Music (`Todo`, `Canciones`, `Artistas`, `Álbumes`) y botón directo de **Radio**.
+  - Barras animadas de ecualización en la pista en reproducción, cabeceras con resplandor radial del color de acento adaptativo y barra de reproducción/tarjetas glass refinadas.
+
 ## [1.3.1]
 
 Corrección de reproducción de videos y búsqueda en YouTube Music.

@@ -841,52 +841,166 @@ fn score_audio_mime(mime: &str, bitrate: u64) -> Option<u64> {
     }
 }
 
+fn random_cpn() -> String {
+    use rand::Rng as _;
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut rng = rand::thread_rng();
+    (0..16)
+        .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+        .collect()
+}
+
+fn parse_panel_track(item: &Value) -> Option<TrackInfo> {
+    let vid = item.get("videoId").and_then(|v| v.as_str())?;
+    let title = item.get("title").map(runs_text).unwrap_or_default();
+    if title.trim().is_empty() {
+        return None;
+    }
+
+    let byline_runs = item
+        .pointer("/longBylineText/runs")
+        .or_else(|| item.pointer("/shortBylineText/runs"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let (parsed_artist, artist_id, parsed_album, album_id) =
+        extract_browse_id_and_kind(&byline_runs);
+
+    let artist = parsed_artist.unwrap_or_else(|| {
+        item.get("shortBylineText")
+            .or_else(|| item.get("longBylineText"))
+            .map(runs_text)
+            .map(|s| s.split('•').next().unwrap_or("YouTube Music").trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "YouTube Music".to_string())
+    });
+
+    let duration_ms = item
+        .get("lengthText")
+        .map(runs_text)
+        .map(|t| parse_duration_text_ms(&t))
+        .unwrap_or(0);
+
+    Some(TrackInfo {
+        id: vid.to_string(),
+        uri: format!("ytm:track:{}", vid),
+        title,
+        artist,
+        album: parsed_album.unwrap_or_else(|| "YouTube Music".to_string()),
+        duration_ms,
+        cover_url: best_thumbnail(item),
+        source: "youtube".to_string(),
+        local_path: None,
+        explicit: item.pointer("/badges/0/musicInlineBadgeRenderer").is_some(),
+        artist_id,
+        album_id,
+    })
+}
+
+fn walk_collect_panel_tracks(val: &Value, out: &mut Vec<TrackInfo>) {
+    match val {
+        Value::Object(map) => {
+            if let Some(r) = map.get("playlistPanelVideoRenderer") {
+                if let Some(tr) = parse_panel_track(r) {
+                    out.push(tr);
+                }
+            }
+            for v in map.values() {
+                walk_collect_panel_tracks(v, out);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                walk_collect_panel_tracks(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub async fn get_track_radio(video_id: &str) -> Result<Vec<TrackInfo>, String> {
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let body = json!({
+        "context": web_remix_context(),
+        "videoId": vid,
+        "playlistId": format!("RDAMVM{}", vid),
+        "enablePersistentPlaylistPanel": true,
+        "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"
+    });
+    let root = innertube_post("next", body).await?;
+
+    let mut raw = Vec::new();
+    walk_collect_panel_tracks(&root, &mut raw);
+
+    let mut seen = HashSet::new();
+    seen.insert(vid.to_string());
+    let mut tracks = Vec::new();
+    for tr in raw {
+        if seen.insert(tr.id.clone()) {
+            tracks.push(tr);
+            if tracks.len() >= 25 {
+                break;
+            }
+        }
+    }
+    Ok(tracks)
+}
+
 async fn resolve_via_innertube_clients(video_id: &str) -> Option<ResolvedStream> {
     let visitor_data = get_visitor_data().await;
     let clients = [
+        (
+            "101",
+            "1.02",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            json!({
+                "hl": "en",
+                "gl": "US",
+                "clientName": "VISIONOS",
+                "clientVersion": "1.02",
+                "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+                "utcOffsetMinutes": 0,
+                "deviceMake": "Apple",
+                "deviceModel": "RealityDevice17,1",
+                "osName": "visionOS",
+                "osVersion": "26.5.23O471"
+            }),
+        ),
+        (
+            "92",
+            "0.147.945",
+            "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            json!({
+                "hl": "en",
+                "gl": "US",
+                "clientName": "IOS_PRODUCER",
+                "clientVersion": "0.147.945",
+                "userAgent": "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                "utcOffsetMinutes": 0,
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.2.22D82"
+            }),
+        ),
         (
             "28",
             "1.65.10",
             "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             json!({
+                "hl": "en",
+                "gl": "US",
                 "clientName": "ANDROID_VR",
                 "clientVersion": "1.65.10",
                 "androidSdkVersion": 32,
                 "deviceMake": "Oculus",
                 "deviceModel": "Quest 3",
                 "osName": "Android",
-                "osVersion": "12L",
-                "hl": "en",
-                "gl": "US"
-            }),
-        ),
-        (
-            "5",
-            "20.10.4",
-            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            json!({
-                "clientName": "IOS",
-                "clientVersion": "20.10.4",
-                "deviceMake": "Apple",
-                "deviceModel": "iPhone16,2",
-                "osName": "iPhone",
-                "osVersion": "18.3.2.22D82",
-                "hl": "en",
-                "gl": "US"
-            }),
-        ),
-        (
-            "3",
-            "20.10.38",
-            "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
-            json!({
-                "clientName": "ANDROID",
-                "clientVersion": "20.10.38",
-                "androidSdkVersion": 34,
-                "osName": "Android",
-                "osVersion": "14",
-                "hl": "en",
-                "gl": "US"
+                "osVersion": "12L"
             }),
         ),
     ];
@@ -899,10 +1013,22 @@ async fn resolve_via_innertube_clients(video_id: &str) -> Option<ResolvedStream>
         }
 
         let body = json!({
-            "context": { "client": client_ctx },
+            "context": {
+                "client": client_ctx,
+                "user": { "enableSafetyMode": false, "lockedSafetyMode": false },
+                "request": { "useSsl": true, "internalExperimentFlags": [] }
+            },
             "videoId": video_id,
+            "racyCheckOk": true,
             "contentCheckOk": true,
-            "racyCheckOk": true
+            "cpn": random_cpn(),
+            "playbackContext": {
+                "contentPlaybackContext": {
+                    "vis": 0,
+                    "splay": false,
+                    "lactMilliseconds": "-1"
+                }
+            }
         });
 
         let mut req = ytm_client()
@@ -958,13 +1084,28 @@ async fn resolve_via_innertube_clients(video_id: &str) -> Option<ResolvedStream>
         }
 
         candidates.sort_by(|a, b| b.0.cmp(&a.0));
-        if let Some((_, url, mime_type, content_length)) = candidates.into_iter().next() {
-            return Some(ResolvedStream {
-                url,
-                mime_type,
-                user_agent: ua.to_string(),
-                content_length,
-            });
+        for (_, url, mime_type, content_length) in candidates {
+            // Probe-before-commit like Sonora ytmusic-rs: verify the CDN accepts byte-range reads
+            let probe = ytm_stream_client()
+                .get(&url)
+                .header("User-Agent", ua)
+                .header("Accept-Encoding", "identity")
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/")
+                .header(reqwest::header::RANGE, "bytes=0-0")
+                .send()
+                .await;
+            if let Ok(r) = probe {
+                let st = r.status().as_u16();
+                if st == 206 || st == 200 {
+                    return Some(ResolvedStream {
+                        url,
+                        mime_type,
+                        user_agent: ua.to_string(),
+                        content_length,
+                    });
+                }
+            }
         }
     }
 
@@ -1042,18 +1183,37 @@ mod tests {
             .expect("resolve_audio_stream should succeed");
         assert_eq!(resolved.mime_type, "audio/mp4");
 
-        let resp = ytm_stream_client()
+        let resp1 = ytm_stream_client()
             .get(&resolved.url)
             .header("User-Agent", &resolved.user_agent)
-            .header(reqwest::header::RANGE, "bytes=0-65535")
+            .header("Accept-Encoding", "identity")
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .header(reqwest::header::RANGE, "bytes=0-1048575")
             .send()
             .await
-            .expect("upstream stream GET should succeed");
-        let status = resp.status().as_u16();
-        assert!(
-            status == 206 || status == 200,
-            "unexpected upstream status: {}",
-            status
-        );
+            .expect("chunk 1 GET should succeed");
+        assert_eq!(resp1.status().as_u16(), 206);
+        let b1 = resp1.bytes().await.expect("chunk 1 bytes");
+        assert_eq!(b1.len(), 1_048_576);
+
+        let resp2 = ytm_stream_client()
+            .get(&resolved.url)
+            .header("User-Agent", &resolved.user_agent)
+            .header("Accept-Encoding", "identity")
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .header(reqwest::header::RANGE, "bytes=1048576-2097151")
+            .send()
+            .await
+            .expect("chunk 2 GET should succeed");
+        assert_eq!(resp2.status().as_u16(), 206);
+        let b2 = resp2.bytes().await.expect("chunk 2 bytes");
+        assert_eq!(b2.len(), 1_048_576);
+
+        let radio = get_track_radio("czj6Yp-Kfz4")
+            .await
+            .expect("get_track_radio should succeed");
+        assert!(radio.len() >= 3, "expected >= 3 radio tracks, got {}", radio.len());
     }
 }

@@ -515,6 +515,8 @@ export const api = {
     safeInvoke<ArtistPage>("ytm_get_artist_page", { browseId }),
   ytmGetAlbumPage: (browseId: string) =>
     safeInvoke<AlbumPage>("ytm_get_album_page", { browseId }),
+  ytmGetRadio: (videoId: string) =>
+    safeInvoke<TrackInfo[]>("ytm_get_radio", { videoId }, () => []),
   getListeningHistory: () =>
     safeInvoke<HistoryEntry[]>("get_listening_history", undefined, () => []),
   clearListeningHistory: () => safeInvoke<void>("clear_listening_history"),

@@ -982,6 +982,11 @@ async fn ytm_get_album_page(browse_id: String) -> Result<AlbumPage, String> {
 }
 
 #[tauri::command]
+async fn ytm_get_radio(video_id: String) -> Result<Vec<TrackInfo>, String> {
+    youtube_music::get_track_radio(&video_id).await
+}
+
+#[tauri::command]
 async fn get_listening_history() -> Result<Vec<HistoryEntry>, String> {
     tokio::task::spawn_blocking(scrobble::get_history)
         .await
@@ -1272,6 +1277,7 @@ pub fn run() {
             ytm_get_home,
             ytm_get_artist_page,
             ytm_get_album_page,
+            ytm_get_radio,
             get_listening_history,
             clear_listening_history,
             report_playback_activity,
