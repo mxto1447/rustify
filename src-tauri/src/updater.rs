@@ -497,7 +497,7 @@ mod tests {
     fn parses_bundled_changelog_entries() {
         let entries = parse_bundled_changelog(BUNDLED_CHANGELOG);
         assert!(!entries.is_empty());
-        assert_eq!(entries[0].version, "1.1.0");
+        assert_eq!(entries[0].version, env!("CARGO_PKG_VERSION"));
         assert!(entries.iter().any(|e| e.version == "1.0.0"));
     }
 }

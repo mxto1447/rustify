@@ -1,5 +1,14 @@
 # Cambios
 
+## [1.2.1]
+
+Corrección crítica de la reproducción de audio en YouTube Music y mejoras en el servidor multimedia local.
+
+### Novedades y correcciones
+
+- **Corrección de reproducción en YouTube Music (`NotSupportedError`):** se obtiene y cachea `visitorData` desde InnerTube (`/youtubei/v1/visitor_id`), se actualizan los clientes InnerTube (`ANDROID_VR 1.65.10`, `IOS 20.10.4` y `ANDROID 20.10.38`) con las cabeceras requeridas (`X-YouTube-Client-Name`, `X-YouTube-Client-Version`, `X-Goog-Visitor-Id`) y se priorizan formatos AAC (`audio/mp4`) y Opus (`audio/webm`) descartando códecs surround no soportados por WebView2.
+- **Proxy de streaming `/ytm-stream/{video_id}`:** corregido el manejo de rangos HTTP para no enviar respuestas `206 Partial Content` cuando el cliente no solicitó cabecera `Range`.
+
 ## [1.2.0]
 
 Gran actualización inspirada en Sonora con motor nativo en Rust, reproductor integrado de
