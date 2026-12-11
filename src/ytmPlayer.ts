@@ -27,14 +27,6 @@ interface YTNamespace {
       };
     }
   ) => YTPlayerInstance;
-  PlayerState?: {
-    UNSTARTED: number;
-    ENDED: number;
-    PLAYING: number;
-    PAUSED: number;
-    BUFFERING: number;
-    CUED: number;
-  };
 }
 
 declare global {
@@ -50,17 +42,167 @@ const YT_PAUSED = 2;
 const YT_BUFFERING = 3;
 
 class YouTubeMusicPlayer {
-  private player: YTPlayerInstance | null = null;
-  private ready = false;
-  private initPromise: Promise<YTPlayerInstance> | null = null;
+  private mediaPort = 0;
+  private iframe: HTMLIFrameElement | null = null;
+  private iframeReady = false;
+  private iframeInitPromise: Promise<void> | null = null;
+  private messageListenerBound = false;
+
+  private directPlayer: YTPlayerInstance | null = null;
+  private directReady = false;
+  private directInitPromise: Promise<YTPlayerInstance> | null = null;
+
   private activeVideoId: string | null = null;
+  private errorEmittedForId: string | null = null;
   private playerState = -1;
+  private currentTimeMs = 0;
+  private durationMs = 0;
   private volumePercent = 80;
   private playbackRate = 1;
   private endedCb: (() => void) | null = null;
   private stateCb: (() => void) | null = null;
   private errorCb: ((code: number) => void) | null = null;
   private suppressEnded = false;
+
+  setMediaPort(port: number) {
+    if (port > 0 && port !== this.mediaPort) {
+      this.mediaPort = port;
+    }
+  }
+
+  private handleEventPayload(data: {
+    type?: string;
+    event?: string;
+    state?: number;
+    currentTime?: number;
+    duration?: number;
+    code?: number;
+  }) {
+    if (!data || data.type !== "ytm-evt") return;
+
+    if (data.event === "ready") {
+      this.iframeReady = true;
+      this.sendIframeCmd({ action: "volume", value: this.volumePercent });
+      this.sendIframeCmd({ action: "rate", value: this.playbackRate });
+      return;
+    }
+
+    if (data.event === "time" || data.event === "state") {
+      if (typeof data.currentTime === "number" && Number.isFinite(data.currentTime)) {
+        this.currentTimeMs = Math.max(0, Math.floor(data.currentTime * 1000));
+      }
+      if (typeof data.duration === "number" && Number.isFinite(data.duration) && data.duration > 0) {
+        this.durationMs = Math.floor(data.duration * 1000);
+      }
+      if (typeof data.state === "number") {
+        this.playerState = data.state;
+        if (data.event === "state" && data.state === YT_ENDED && !this.suppressEnded) {
+          this.endedCb?.();
+        }
+      }
+      if (data.event === "state") {
+        this.stateCb?.();
+      }
+      return;
+    }
+
+    if (data.event === "error") {
+      this.emitErrorOnce(typeof data.code === "number" ? data.code : 150);
+    }
+  }
+
+  private emitErrorOnce(code: number) {
+    if (!this.activeVideoId || this.errorEmittedForId === this.activeVideoId) {
+      return;
+    }
+    this.errorEmittedForId = this.activeVideoId;
+    this.playerState = YT_PAUSED;
+    this.errorCb?.(code);
+    this.stateCb?.();
+  }
+
+  private sendIframeCmd(payload: Record<string, unknown>) {
+    try {
+      this.iframe?.contentWindow?.postMessage({ type: "ytm-cmd", ...payload }, "*");
+    } catch {
+      // ignore
+    }
+  }
+
+  private ensureIframe(): Promise<void> {
+    if (this.iframe && this.iframeReady) {
+      return Promise.resolve();
+    }
+    if (this.iframeInitPromise) {
+      return this.iframeInitPromise;
+    }
+
+    if (!this.messageListenerBound) {
+      this.messageListenerBound = true;
+      window.addEventListener("message", (ev) => {
+        if (
+          this.mediaPort > 0 &&
+          ev.origin &&
+          ev.origin !== `http://127.0.0.1:${this.mediaPort}`
+        ) {
+          return;
+        }
+        this.handleEventPayload(ev.data);
+      });
+    }
+
+    this.iframeInitPromise = new Promise<void>((resolve, reject) => {
+      let host = document.getElementById("rustify-ytm-iframe-host");
+      if (!host) {
+        host = document.createElement("div");
+        host.id = "rustify-ytm-iframe-host";
+        host.style.position = "fixed";
+        host.style.left = "-9999px";
+        host.style.top = "-9999px";
+        host.style.width = "320px";
+        host.style.height = "180px";
+        host.style.opacity = "0";
+        host.style.pointerEvents = "none";
+        document.body.appendChild(host);
+      }
+
+      const iframe = document.createElement("iframe");
+      iframe.src = `http://127.0.0.1:${this.mediaPort}/ytm-embed`;
+      iframe.width = "320";
+      iframe.height = "180";
+      iframe.allow = "autoplay; encrypted-media";
+      iframe.referrerPolicy = "strict-origin-when-cross-origin";
+      iframe.style.border = "0";
+
+      const readyTimer = window.setTimeout(() => {
+        this.iframeInitPromise = null;
+        reject(new Error("El reproductor de YouTube no respondió a tiempo."));
+      }, 15000);
+
+      const onMsgReady = (ev: MessageEvent) => {
+        if (
+          ev.origin === `http://127.0.0.1:${this.mediaPort}` &&
+          ev.data?.type === "ytm-evt" &&
+          ev.data?.event === "ready"
+        ) {
+          window.clearTimeout(readyTimer);
+          window.removeEventListener("message", onMsgReady);
+          this.iframeReady = true;
+          resolve();
+        }
+      };
+      window.addEventListener("message", onMsgReady);
+
+      host.innerHTML = "";
+      host.appendChild(iframe);
+      this.iframe = iframe;
+    }).catch((err) => {
+      this.iframeInitPromise = null;
+      throw err;
+    });
+
+    return this.iframeInitPromise;
+  }
 
   private ensureApiScript(): Promise<void> {
     if (window.YT?.Player) {
@@ -94,15 +236,15 @@ class YouTubeMusicPlayer {
     });
   }
 
-  private ensurePlayer(): Promise<YTPlayerInstance> {
-    if (this.player && this.ready) {
-      return Promise.resolve(this.player);
+  private ensureDirectPlayer(): Promise<YTPlayerInstance> {
+    if (this.directPlayer && this.directReady) {
+      return Promise.resolve(this.directPlayer);
     }
-    if (this.initPromise) {
-      return this.initPromise;
+    if (this.directInitPromise) {
+      return this.directInitPromise;
     }
 
-    this.initPromise = this.ensureApiScript()
+    this.directInitPromise = this.ensureApiScript()
       .then(
         () =>
           new Promise<YTPlayerInstance>((resolve, reject) => {
@@ -113,8 +255,8 @@ class YouTubeMusicPlayer {
               host.style.position = "fixed";
               host.style.left = "-9999px";
               host.style.top = "-9999px";
-              host.style.width = "1px";
-              host.style.height = "1px";
+              host.style.width = "320px";
+              host.style.height = "180px";
               host.style.opacity = "0";
               host.style.pointerEvents = "none";
               document.body.appendChild(host);
@@ -125,13 +267,13 @@ class YouTubeMusicPlayer {
             host.appendChild(mount);
 
             const readyTimeout = window.setTimeout(() => {
-              this.initPromise = null;
+              this.directInitPromise = null;
               reject(new Error("El reproductor de YouTube no respondió a tiempo."));
             }, 15000);
 
-            this.player = new window.YT!.Player(mount, {
-              width: "1",
-              height: "1",
+            this.directPlayer = new window.YT!.Player(mount, {
+              width: "320",
+              height: "180",
               playerVars: {
                 autoplay: 1,
                 controls: 0,
@@ -147,14 +289,14 @@ class YouTubeMusicPlayer {
               events: {
                 onReady: () => {
                   window.clearTimeout(readyTimeout);
-                  this.ready = true;
+                  this.directReady = true;
                   try {
-                    this.player?.setVolume(this.volumePercent);
-                    this.player?.setPlaybackRate(this.playbackRate);
+                    this.directPlayer?.setVolume(this.volumePercent);
+                    this.directPlayer?.setPlaybackRate(this.playbackRate);
                   } catch {
                     // ignore
                   }
-                  if (this.player) resolve(this.player);
+                  if (this.directPlayer) resolve(this.directPlayer);
                 },
                 onStateChange: (ev) => {
                   this.playerState = ev.data;
@@ -164,33 +306,43 @@ class YouTubeMusicPlayer {
                   this.stateCb?.();
                 },
                 onError: (ev) => {
-                  this.playerState = YT_PAUSED;
-                  this.errorCb?.(ev.data);
-                  this.stateCb?.();
+                  this.emitErrorOnce(ev.data);
                 },
               },
             });
           })
       )
       .catch((err) => {
-        this.initPromise = null;
+        this.directInitPromise = null;
         throw err;
       });
 
-    return this.initPromise;
+    return this.directInitPromise;
   }
 
   async playVideo(videoId: string): Promise<void> {
     const cleanId = videoId.trim();
     if (!cleanId) throw new Error("video_id de YouTube vacío.");
     this.suppressEnded = true;
-    const player = await this.ensurePlayer();
     this.activeVideoId = cleanId;
+    this.errorEmittedForId = null;
+    this.currentTimeMs = 0;
+    this.durationMs = 0;
     this.playerState = YT_BUFFERING;
-    player.setVolume(this.volumePercent);
-    player.setPlaybackRate(this.playbackRate);
-    player.loadVideoById(cleanId);
-    player.playVideo();
+
+    if (this.mediaPort > 0) {
+      await this.ensureIframe();
+      this.sendIframeCmd({ action: "volume", value: this.volumePercent });
+      this.sendIframeCmd({ action: "rate", value: this.playbackRate });
+      this.sendIframeCmd({ action: "load", videoId: cleanId });
+    } else {
+      const player = await this.ensureDirectPlayer();
+      player.setVolume(this.volumePercent);
+      player.setPlaybackRate(this.playbackRate);
+      player.loadVideoById(cleanId);
+      player.playVideo();
+    }
+
     window.setTimeout(() => {
       this.suppressEnded = false;
     }, 350);
@@ -198,53 +350,75 @@ class YouTubeMusicPlayer {
   }
 
   togglePlay() {
-    if (!this.player || !this.ready || !this.activeVideoId) return;
+    if (!this.activeVideoId) return;
+    if (this.mediaPort > 0 && this.iframeReady) {
+      this.sendIframeCmd({ action: this.isPlaying() ? "pause" : "play" });
+      return;
+    }
+    if (!this.directPlayer || !this.directReady) return;
     if (this.isPlaying()) {
-      this.player.pauseVideo();
+      this.directPlayer.pauseVideo();
     } else {
-      this.player.playVideo();
+      this.directPlayer.playVideo();
     }
   }
 
   pause() {
     this.activeVideoId = null;
-    if (!this.player || !this.ready) return;
-    try {
-      this.player.pauseVideo();
-    } catch {
-      // ignore
+    if (this.mediaPort > 0 && this.iframeReady) {
+      this.sendIframeCmd({ action: "pause" });
+    }
+    if (this.directPlayer && this.directReady) {
+      try {
+        this.directPlayer.pauseVideo();
+      } catch {
+        // ignore
+      }
     }
     this.playerState = YT_PAUSED;
   }
 
   stop() {
     this.activeVideoId = null;
-    if (!this.player || !this.ready) return;
-    try {
-      this.suppressEnded = true;
-      this.player.stopVideo();
-    } catch {
-      // ignore
-    } finally {
-      window.setTimeout(() => {
-        this.suppressEnded = false;
-      }, 200);
+    this.suppressEnded = true;
+    if (this.mediaPort > 0 && this.iframeReady) {
+      this.sendIframeCmd({ action: "stop" });
     }
+    if (this.directPlayer && this.directReady) {
+      try {
+        this.directPlayer.stopVideo();
+      } catch {
+        // ignore
+      }
+    }
+    window.setTimeout(() => {
+      this.suppressEnded = false;
+    }, 200);
     this.playerState = -1;
   }
 
   seek(ms: number) {
-    if (!this.player || !this.ready || !this.activeVideoId) return;
+    if (!this.activeVideoId) return;
     const sec = Math.max(0, ms / 1000);
-    this.player.seekTo(sec, true);
+    this.currentTimeMs = Math.max(0, Math.floor(ms));
+    if (this.mediaPort > 0 && this.iframeReady) {
+      this.sendIframeCmd({ action: "seek", seconds: sec });
+      return;
+    }
+    if (this.directPlayer && this.directReady) {
+      this.directPlayer.seekTo(sec, true);
+    }
   }
 
   setVolume(percent: number) {
     const clamped = Math.max(0, Math.min(100, Math.round(percent)));
     this.volumePercent = clamped;
-    if (this.player && this.ready) {
+    if (this.mediaPort > 0 && this.iframeReady) {
+      this.sendIframeCmd({ action: "volume", value: clamped });
+    }
+    if (this.directPlayer && this.directReady) {
       try {
-        this.player.setVolume(clamped);
+        this.directPlayer.setVolume(clamped);
       } catch {
         // ignore
       }
@@ -254,9 +428,12 @@ class YouTubeMusicPlayer {
   setPlaybackRate(rate: number) {
     const clamped = Math.max(0.5, Math.min(2.0, rate));
     this.playbackRate = clamped;
-    if (this.player && this.ready) {
+    if (this.mediaPort > 0 && this.iframeReady) {
+      this.sendIframeCmd({ action: "rate", value: clamped });
+    }
+    if (this.directPlayer && this.directReady) {
       try {
-        this.player.setPlaybackRate(clamped);
+        this.directPlayer.setPlaybackRate(clamped);
       } catch {
         // ignore
       }
@@ -268,20 +445,32 @@ class YouTubeMusicPlayer {
   }
 
   isPlaying(): boolean {
-    if (!this.player || !this.ready || !this.activeVideoId) return false;
-    const st = this.player.getPlayerState?.() ?? this.playerState;
+    if (!this.activeVideoId) return false;
+    if (this.mediaPort > 0 && this.iframeReady) {
+      return this.playerState === YT_PLAYING || this.playerState === YT_BUFFERING;
+    }
+    if (!this.directPlayer || !this.directReady) return false;
+    const st = this.directPlayer.getPlayerState?.() ?? this.playerState;
     return st === YT_PLAYING || st === YT_BUFFERING;
   }
 
   getProgressMs(): number {
-    if (!this.player || !this.ready || !this.activeVideoId) return 0;
-    const sec = this.player.getCurrentTime?.() ?? 0;
+    if (!this.activeVideoId) return 0;
+    if (this.mediaPort > 0 && this.iframeReady) {
+      return this.currentTimeMs;
+    }
+    if (!this.directPlayer || !this.directReady) return 0;
+    const sec = this.directPlayer.getCurrentTime?.() ?? 0;
     return Number.isFinite(sec) && sec > 0 ? Math.floor(sec * 1000) : 0;
   }
 
   getDurationMs(): number {
-    if (!this.player || !this.ready || !this.activeVideoId) return 0;
-    const sec = this.player.getDuration?.() ?? 0;
+    if (!this.activeVideoId) return 0;
+    if (this.mediaPort > 0 && this.iframeReady) {
+      return this.durationMs;
+    }
+    if (!this.directPlayer || !this.directReady) return 0;
+    const sec = this.directPlayer.getDuration?.() ?? 0;
     return Number.isFinite(sec) && sec > 0 ? Math.floor(sec * 1000) : 0;
   }
 

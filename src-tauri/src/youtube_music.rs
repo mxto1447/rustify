@@ -35,9 +35,12 @@ static VISITOR_DATA_CACHE: OnceLock<Mutex<Option<(String, Instant)>>> = OnceLock
 pub fn ytm_client() -> &'static Client {
     YTM_HTTP.get_or_init(|| {
         Client::builder()
-            .timeout(Duration::from_secs(12))
-            .pool_max_idle_per_host(3)
-            .pool_idle_timeout(Duration::from_secs(30))
+            .http1_only()
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(15))
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(8))
+            .tcp_keepalive(Duration::from_secs(15))
             .build()
             .unwrap_or_else(|_| Client::new())
     })
@@ -127,26 +130,51 @@ async fn innertube_post(endpoint: &str, body: Value) -> Result<Value, String> {
         "https://music.youtube.com/youtubei/v1/{}?prettyPrint=false",
         endpoint
     );
-    let resp = ytm_client()
-        .post(&url)
-        .header("Origin", "https://music.youtube.com")
-        .header("Referer", "https://music.youtube.com/")
-        .header(
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        )
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Error de red con YouTube Music: {}", e))?;
 
-    if !resp.status().is_success() {
-        return Err(format!("YouTube Music devolvió HTTP {}", resp.status()));
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        let client = if attempt == 0 {
+            ytm_client().clone()
+        } else {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            Client::builder()
+                .http1_only()
+                .connect_timeout(Duration::from_secs(8))
+                .timeout(Duration::from_secs(15))
+                .pool_max_idle_per_host(0)
+                .build()
+                .unwrap_or_else(|_| ytm_client().clone())
+        };
+
+        let mut req = client
+            .post(&url)
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            );
+        if attempt > 0 {
+            req = req.header("Connection", "close");
+        }
+
+        match req.json(&body).send().await {
+            Ok(resp) => {
+                if !resp.status().is_success() {
+                    return Err(format!("YouTube Music devolvió HTTP {}", resp.status()));
+                }
+                return resp
+                    .json::<Value>()
+                    .await
+                    .map_err(|e| format!("JSON inválido de YouTube Music: {}", e));
+                }
+            Err(e) => {
+                last_err = format!("Error de red con YouTube Music: {}", e);
+            }
+        }
     }
 
-    resp.json::<Value>()
-        .await
-        .map_err(|e| format!("JSON inválido de YouTube Music: {}", e))
+    Err(last_err)
 }
 
 fn runs_text(v: &Value) -> String {

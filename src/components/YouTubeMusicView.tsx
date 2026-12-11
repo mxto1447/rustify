@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Disc3, Heart, ListPlus, Music2, Play, Search, User, Youtube } from "lucide-react";
 import { api, formatMs } from "../api";
 import type { AlbumSummary, ArtistSummary, TrackInfo, YtmHomeSection } from "../types";
@@ -35,6 +35,7 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
   const [tracks, setTracks] = useState<TrackInfo[]>([]);
   const [artists, setArtists] = useState<ArtistSummary[]>([]);
   const [albums, setAlbums] = useState<AlbumSummary[]>([]);
+  const searchSeqRef = useRef(0);
 
   useEffect(() => {
     if (externalQuery) setQuery(externalQuery);
@@ -60,27 +61,34 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
+    const seq = ++searchSeqRef.current;
     const q = query.trim();
     if (!q) {
       setTracks([]);
       setArtists([]);
       setAlbums([]);
       setError(null);
+      setSearching(false);
       return;
     }
 
     const timer = window.setTimeout(async () => {
+      if (seq !== searchSeqRef.current) return;
       setSearching(true);
       setError(null);
       try {
         const res = await api.ytmSearch(q);
+        if (seq !== searchSeqRef.current) return;
         setTracks(res.tracks);
         setArtists(res.artists);
         setAlbums(res.albums);
       } catch (e) {
+        if (seq !== searchSeqRef.current) return;
         setError(String(e));
       } finally {
-        setSearching(false);
+        if (seq === searchSeqRef.current) {
+          setSearching(false);
+        }
       }
     }, 340);
 

@@ -23,6 +23,7 @@ class LocalAudioEngine {
   private eqEnabled = false;
   private bands = new Array(10).fill(0);
   private stateListener: (() => void) | null = null;
+  private playSeq = 0;
 
   constructor() {
     this.audio = new Audio();
@@ -73,6 +74,7 @@ class LocalAudioEngine {
   }
 
   async playUrl(url: string) {
+    const seq = ++this.playSeq;
     this.ensureContext();
     if (this.ctx && this.ctx.state === "suspended") {
       await this.ctx.resume();
@@ -81,7 +83,14 @@ class LocalAudioEngine {
     this.audio.src = url;
     this.audio.playbackRate = this.playbackRate;
     this.audio.load();
-    await this.audio.play();
+    try {
+      await this.audio.play();
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError" && seq !== this.playSeq) {
+        return;
+      }
+      throw err;
+    }
   }
 
   async togglePlay() {
@@ -97,6 +106,7 @@ class LocalAudioEngine {
   }
 
   pause() {
+    this.playSeq += 1;
     if (!this.audio.paused) {
       this.audio.pause();
     }
