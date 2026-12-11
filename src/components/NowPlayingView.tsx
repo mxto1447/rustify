@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Disc3,
   Heart,
+  Image,
   Library,
   ListMusic,
   Maximize2,
@@ -23,6 +24,7 @@ interface Props {
   displayProgressMs: number;
   lyrics: LyricsResponse | null;
   lyricsLoading: boolean;
+  romanizationEnabled: boolean;
   queue: QueueState;
   visualizerStyle: "bars" | "wave" | "halo" | "off";
   zenMode: boolean;
@@ -34,6 +36,10 @@ interface Props {
   onSeek: (ms: number) => void;
   onToggleLike: () => void;
   onPlayTrack: (track: TrackInfo) => void;
+  onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
+  onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
+  onStartRadio: (track: TrackInfo) => void;
+  onOpenCoverLightbox: (url: string, title: string, subtitle: string) => void;
   onOpenSearch: () => void;
   onOpenLibrary: () => void;
   onOpenSettings: () => void;
@@ -46,6 +52,7 @@ const NowPlayingViewInner: React.FC<Props> = ({
   displayProgressMs,
   lyrics,
   lyricsLoading,
+  romanizationEnabled,
   queue,
   visualizerStyle,
   zenMode,
@@ -57,6 +64,10 @@ const NowPlayingViewInner: React.FC<Props> = ({
   onSeek,
   onToggleLike,
   onPlayTrack,
+  onOpenArtist,
+  onOpenAlbum,
+  onStartRadio,
+  onOpenCoverLightbox,
   onOpenSearch,
   onOpenLibrary,
   onOpenSettings,
@@ -206,13 +217,15 @@ const NowPlayingViewInner: React.FC<Props> = ({
   const track = nowPlaying.track;
   const sourceBadge =
     nowPlaying.device_name ||
-    (soloistPaired
-      ? "Rustify Soloist · Lossless"
-      : builtinReady
-        ? "Rust Integrado · 320 kbps"
-        : nowPlaying.source === "local"
-          ? "Audio Local · WebAudio"
-          : "Rustify");
+    (nowPlaying.source === "youtube"
+      ? "YouTube Music · Rustify"
+      : soloistPaired
+        ? "Rustify Soloist · Lossless"
+        : builtinReady
+          ? "Rust Integrado · 320 kbps"
+          : nowPlaying.source === "local"
+            ? "Audio Local · WebAudio"
+            : "Rustify");
 
   return (
     <div className={`np-editorial ${zenMode ? "zen" : ""}`}>
@@ -315,28 +328,106 @@ const NowPlayingViewInner: React.FC<Props> = ({
 
           <div className="np-info">
             <div className="np-title-row">
-              <h1 className="np-title">
+              <h1 className="np-title" title={track?.title || undefined}>
                 {track ? track.title : "Selecciona una canción para empezar"}
               </h1>
-              {track && spotifyConnected && track.source === "spotify_api" && (
+              {track?.cover_url && (
                 <button
                   type="button"
-                  className={`np-like ${nowPlaying.is_liked ? "liked" : ""}`}
-                  onClick={onToggleLike}
-                  title={nowPlaying.is_liked ? "Quitar de Favoritos" : "Guardar en Favoritos"}
+                  className="np-like"
+                  onClick={() =>
+                    onOpenCoverLightbox(
+                      track.cover_url!,
+                      track.title,
+                      `${track.artist}${track.album ? ` · ${track.album}` : ""}`
+                    )
+                  }
+                  title="Ver carátula en tamaño completo"
                 >
-                  <Heart size={19} fill={nowPlaying.is_liked ? "currentColor" : "none"} />
+                  <Image size={18} />
                 </button>
+              )}
+              {track && spotifyConnected && track.source === "spotify_api" && (
+                <>
+                  <button
+                    type="button"
+                    className="np-like"
+                    onClick={() => onStartRadio(track)}
+                    title="Iniciar Radio de esta canción"
+                  >
+                    <Radio size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`np-like ${nowPlaying.is_liked ? "liked" : ""}`}
+                    onClick={onToggleLike}
+                    title={nowPlaying.is_liked ? "Quitar de Favoritos" : "Guardar en Favoritos"}
+                  >
+                    <Heart size={19} fill={nowPlaying.is_liked ? "currentColor" : "none"} />
+                  </button>
+                </>
               )}
             </div>
 
             <div className="np-artist">
-              {track
-                ? track.artist || "Artista desconocido"
-                : "Busca en el catálogo, elige una playlist de la izquierda o reproduce archivos locales."}
+              {track ? (
+                track.artist_id && (track.source === "spotify_api" || track.source === "youtube") ? (
+                  <button
+                    type="button"
+                    className="inline-entity-link"
+                    onClick={() =>
+                      onOpenArtist(
+                        track.artist_id!,
+                        track.source === "youtube" ? "youtube" : "spotify_api"
+                      )
+                    }
+                  >
+                    {track.artist}
+                  </button>
+                ) : (
+                  track.artist || "Artista desconocido"
+                )
+              ) : (
+                "Busca en el catálogo, elige una playlist de la izquierda o reproduce archivos locales."
+              )}
             </div>
 
-            {track?.album && <div className="np-album">{track.album}</div>}
+            {track?.album && (
+              <div className="np-album" title={track.album}>
+                {track.album_id && (track.source === "spotify_api" || track.source === "youtube") ? (
+                  <button
+                    type="button"
+                    className="inline-entity-link"
+                    onClick={() =>
+                      onOpenAlbum(
+                        track.album_id!,
+                        track.source === "youtube" ? "youtube" : "spotify_api"
+                      )
+                    }
+                  >
+                    {track.album}
+                  </button>
+                ) : (
+                  track.album
+                )}
+              </div>
+            )}
+
+            {track && (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+                <span className="nav-badge">
+                  {track.source === "youtube"
+                    ? "YouTube Music"
+                    : track.source === "local"
+                      ? "Archivo local"
+                      : "Spotify"}
+                </span>
+                {track.duration_ms > 0 && (
+                  <span className="nav-badge">{formatMs(track.duration_ms)}</span>
+                )}
+                {track.explicit && <span className="nav-badge">Explicit</span>}
+              </div>
+            )}
 
             {!track && (
               <div className="np-empty-actions">
@@ -389,7 +480,25 @@ const NowPlayingViewInner: React.FC<Props> = ({
                         className={`np-lyric-line ${isCurrent ? "current" : isPast ? "past" : ""}`}
                         onClick={() => onSeek(line.time_ms)}
                       >
-                        {line.text || "♪"}
+                        <div>
+                          {lyrics.word_synced && line.words && line.words.length > 0 ? (
+                            line.words.map((w, wi) => (
+                              <span
+                                key={`${w.start_ms}-${wi}`}
+                                className={`lyric-word ${
+                                  isCurrent && displayProgressMs + 120 >= w.start_ms ? "sung" : ""
+                                }`}
+                              >
+                                {w.text}
+                              </span>
+                            ))
+                          ) : (
+                            line.text || "♪"
+                          )}
+                        </div>
+                        {romanizationEnabled && line.romanized && (
+                          <div className="lyric-romanized">{line.romanized}</div>
+                        )}
                       </div>
                     );
                   })}

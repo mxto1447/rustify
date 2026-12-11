@@ -6,24 +6,34 @@ import type { PlaylistSummary, TrackInfo } from "../types";
 interface Props {
   spotifyConnected: boolean;
   localTracks: TrackInfo[];
+  externalQuery?: string;
   onPlayTrack: (track: TrackInfo, contextUri?: string, upcoming?: TrackInfo[]) => void;
   onAddToQueue: (track: TrackInfo) => void;
   onOpenSettings: () => void;
+  onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
+  onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
 }
 
 const SearchViewInner: React.FC<Props> = ({
   spotifyConnected,
   localTracks,
+  externalQuery,
   onPlayTrack,
   onAddToQueue,
   onOpenSettings,
+  onOpenArtist,
+  onOpenAlbum,
 }) => {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(externalQuery || "");
   const [loading, setLoading] = useState(false);
   const [tracks, setTracks] = useState<TrackInfo[]>([]);
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (externalQuery) setQuery(externalQuery);
+  }, [externalQuery]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -128,8 +138,45 @@ const SearchViewInner: React.FC<Props> = ({
                 <div className="track-main">
                   <div className="track-name">{tr.title}</div>
                   <div className="track-sub">
-                    {tr.artist}
-                    {tr.album ? ` · ${tr.album}` : ""}
+                    {tr.artist_id && (tr.source === "spotify_api" || tr.source === "youtube") ? (
+                      <button
+                        type="button"
+                        className="inline-entity-link"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenArtist(
+                            tr.artist_id!,
+                            tr.source === "youtube" ? "youtube" : "spotify_api"
+                          );
+                        }}
+                      >
+                        {tr.artist}
+                      </button>
+                    ) : (
+                      tr.artist
+                    )}
+                    {tr.album && (
+                      <>
+                        {" · "}
+                        {tr.album_id && (tr.source === "spotify_api" || tr.source === "youtube") ? (
+                          <button
+                            type="button"
+                            className="inline-entity-link"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenAlbum(
+                                tr.album_id!,
+                                tr.source === "youtube" ? "youtube" : "spotify_api"
+                              );
+                            }}
+                          >
+                            {tr.album}
+                          </button>
+                        ) : (
+                          tr.album
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="track-dur">

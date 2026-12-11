@@ -28,8 +28,10 @@ interface Props {
   displayProgressMs: number;
   lyrics: LyricsResponse | null;
   lyricsLoading: boolean;
+  romanizationEnabled: boolean;
   spotifyConnected: boolean;
   onClose: () => void;
+  onToggleRomanization: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -47,8 +49,10 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
   displayProgressMs,
   lyrics,
   lyricsLoading,
+  romanizationEnabled,
   spotifyConnected,
   onClose,
+  onToggleRomanization,
   onTogglePlay,
   onPrev,
   onNext,
@@ -134,6 +138,7 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
       }
       return `Spotify Connect · ${nowPlaying.device_name || "Activo"}`;
     }
+    if (nowPlaying.source === "youtube") return "YouTube Music · Rustify";
     if (nowPlaying.source === "local") return "Audio Local";
     if (nowPlaying.source === "smtc") {
       return `En directo · ${nowPlaying.smtc_app_name || "SMTC"}`;
@@ -192,6 +197,18 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
           >
             {bgMode === "artwork" ? <Wallpaper size={15} /> : <Image size={15} />}
             <span>{bgMode === "artwork" ? "Wallpaper" : "Carátula"}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`am-icon-pill ${romanizationEnabled ? "active" : ""}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleRomanization();
+            }}
+            title="Mostrar/ocultar romanización"
+          >
+            <span>Aa</span>
           </button>
 
           <button
@@ -424,7 +441,25 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
                       onClick={() => onSeek(line.time_ms)}
                       title="Clic para saltar a esta línea"
                     >
-                      {line.text || "♪"}
+                      <div>
+                        {lyrics.word_synced && line.words && line.words.length > 0 ? (
+                          line.words.map((w, wi) => (
+                            <span
+                              key={`${w.start_ms}-${wi}`}
+                              className={`lyric-word ${
+                                isCurrent && displayProgressMs + 120 >= w.start_ms ? "sung" : ""
+                              }`}
+                            >
+                              {w.text}
+                            </span>
+                          ))
+                        ) : (
+                          line.text || "♪"
+                        )}
+                      </div>
+                      {romanizationEnabled && line.romanized && (
+                        <div className="lyric-romanized">{line.romanized}</div>
+                      )}
                     </div>
                   );
                 })}

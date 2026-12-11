@@ -27,6 +27,53 @@
   --radius-sm: 8px;
 }
 
+/* ==================== SONORA THEME PRESETS ==================== */
+:root[data-theme="midnight"] {
+  --bg-void: #080c18;
+  --glass-surface: rgba(12, 18, 34, 0.86);
+  --glass-elevated: rgba(16, 24, 44, 0.94);
+  --accent-r: 99;
+  --accent-g: 102;
+  --accent-b: 241;
+}
+
+:root[data-theme="oled"] {
+  --bg-void: #000000;
+  --glass-surface: rgba(6, 6, 8, 0.92);
+  --glass-elevated: rgba(12, 12, 16, 0.96);
+  --glass-card: rgba(14, 14, 18, 0.8);
+  --accent-r: 255;
+  --accent-g: 255;
+  --accent-b: 255;
+}
+
+:root[data-theme="nord"] {
+  --bg-void: #141922;
+  --glass-surface: rgba(24, 30, 42, 0.86);
+  --glass-elevated: rgba(31, 39, 54, 0.94);
+  --accent-r: 136;
+  --accent-g: 192;
+  --accent-b: 208;
+}
+
+:root[data-theme="rose"] {
+  --bg-void: #140910;
+  --glass-surface: rgba(28, 13, 22, 0.86);
+  --glass-elevated: rgba(36, 17, 29, 0.94);
+  --accent-r: 244;
+  --accent-g: 63;
+  --accent-b: 94;
+}
+
+:root[data-theme="emerald"] {
+  --bg-void: #07120e;
+  --glass-surface: rgba(11, 24, 19, 0.86);
+  --glass-elevated: rgba(15, 33, 26, 0.94);
+  --accent-r: 16;
+  --accent-g: 185;
+  --accent-b: 129;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -3702,4 +3749,236 @@ html.app-hidden *::after {
 
 .cl-bullet-list strong {
   color: #ffffff;
+}
+
+/* ==================== SONORA ENTITY HERO, LINKS & WORD LYRICS ==================== */
+.entity-hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--glass-hairline);
+  background: var(--glass-card);
+  margin-bottom: 24px;
+}
+
+.entity-hero-bg {
+  position: absolute;
+  inset: -24px;
+  background-size: cover;
+  background-position: center;
+  filter: blur(36px) saturate(140%) brightness(0.45);
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+.entity-hero-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 24px;
+  background: linear-gradient(180deg, rgba(9, 11, 16, 0.2) 0%, rgba(9, 11, 16, 0.65) 100%);
+}
+
+.entity-hero-art {
+  width: 144px;
+  height: 144px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+
+.entity-hero-art.round {
+  border-radius: 50%;
+}
+
+.entity-hero-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.entity-hero-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.inline-entity-link {
+  color: inherit;
+  font: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.inline-entity-link:hover {
+  color: #ffffff;
+  text-decoration: underline;
+}
+
+.lyric-word {
+  opacity: 0.56;
+  transition: opacity 0.14s ease, color 0.14s ease;
+}
+
+.lyric-word.sung {
+  opacity: 1;
+  color: #ffffff;
+}
+
+.lyric-romanized {
+  font-size: 0.56em;
+  font-weight: 500;
+  opacity: 0.68;
+  margin-top: 4px;
+  letter-spacing: 0.01em;
+}
+
+/* ==================== SONORA COMMAND PALETTE & COVER LIGHTBOX ==================== */
+.cmd-palette-backdrop,
+.cover-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(5, 7, 12, 0.72);
+  backdrop-filter: blur(18px);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.cmd-palette-card {
+  width: min(620px, 100%);
+  max-height: 76vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-xl);
+  background: var(--glass-elevated);
+  border: 1px solid var(--glass-hairline-strong);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+}
+
+.cmd-palette-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--glass-hairline);
+}
+
+.cmd-palette-input-row input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--ink-primary);
+  font-size: 14.5px;
+}
+
+.cmd-palette-list {
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmd-palette-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.cmd-palette-item.active,
+.cmd-palette-item:hover {
+  background: rgba(var(--accent-r), var(--accent-g), var(--accent-b), 0.16);
+  color: #ffffff;
+}
+
+.cmd-palette-item-left,
+.cmd-palette-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cmd-palette-group {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.cover-lightbox-card {
+  position: relative;
+  width: min(520px, 100%);
+  border-radius: var(--radius-xl);
+  background: var(--glass-elevated);
+  border: 1px solid var(--glass-hairline-strong);
+  padding: 18px;
+  box-shadow: 0 32px 90px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cover-lightbox-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: rgba(9, 11, 16, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+}
+
+.cover-lightbox-img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 14px;
+}
+
+.cover-lightbox-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cover-lightbox-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cover-lightbox-sub {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

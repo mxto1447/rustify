@@ -14,6 +14,9 @@ class LocalAudioEngine {
   private ctx: AudioContext | null = null;
   private source: MediaElementAudioSourceNode | null = null;
   private filters: BiquadFilterNode[] = [];
+  private preamp: GainNode | null = null;
+  private preampDb = 0;
+  private playbackRate = 1;
   private analyser: AnalyserNode | null = null;
   private freqData: Uint8Array<ArrayBuffer> | null = null;
   private spectrumBuf = new Float32Array(64);
@@ -62,7 +65,10 @@ class LocalAudioEngine {
       return filter;
     });
 
-    prev.connect(this.analyser);
+    this.preamp = this.ctx.createGain();
+    this.preamp.gain.value = Math.pow(10, this.preampDb / 20);
+    prev.connect(this.preamp);
+    this.preamp.connect(this.analyser);
     this.analyser.connect(this.ctx.destination);
   }
 
@@ -71,7 +77,10 @@ class LocalAudioEngine {
     if (this.ctx && this.ctx.state === "suspended") {
       await this.ctx.resume();
     }
+    this.audio.pause();
     this.audio.src = url;
+    this.audio.playbackRate = this.playbackRate;
+    this.audio.load();
     await this.audio.play();
   }
 
@@ -112,6 +121,26 @@ class LocalAudioEngine {
     this.filters.forEach((f, idx) => {
       f.gain.value = enabled ? (bands[idx] ?? 0) : 0;
     });
+  }
+
+  setPreampDb(db: number) {
+    this.preampDb = Math.max(-12, Math.min(6, db));
+    if (this.preamp) {
+      this.preamp.gain.value = Math.pow(10, this.preampDb / 20);
+    }
+  }
+
+  getPreampDb(): number {
+    return this.preampDb;
+  }
+
+  setPlaybackRate(rate: number) {
+    this.playbackRate = Math.max(0.5, Math.min(2.0, rate));
+    this.audio.playbackRate = this.playbackRate;
+  }
+
+  getPlaybackRate(): number {
+    return this.playbackRate;
   }
 
   isPlaying(): boolean {

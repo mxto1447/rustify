@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauriRuntime } from "../api";
 import {
   ArrowUpCircle,
+  Command,
   Maximize2,
   Minimize2,
   Minus,
@@ -23,6 +24,7 @@ interface Props {
   latestUpdateVersion: string | null;
   onToggleZen: () => void;
   onOpenSearch: () => void;
+  onOpenCommandPalette: () => void;
   onOpenWallpaper: () => void;
   onOpenChangelog: () => void;
 }
@@ -35,6 +37,7 @@ const TitleBarInner: React.FC<Props> = ({
   latestUpdateVersion,
   onToggleZen,
   onOpenSearch,
+  onOpenCommandPalette,
   onOpenWallpaper,
   onOpenChangelog,
 }) => {
@@ -123,6 +126,14 @@ const TitleBarInner: React.FC<Props> = ({
             <span>Actualizar v{latestUpdateVersion}</span>
           </button>
         )}
+        <button
+          type="button"
+          className="win-btn"
+          onClick={onOpenCommandPalette}
+          title="Paleta de comandos rápida (Ctrl P)"
+        >
+          <Command size={13} />
+        </button>
         <button
           type="button"
           className="win-btn"

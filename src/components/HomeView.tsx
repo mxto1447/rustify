@@ -31,6 +31,8 @@ interface Props {
   onOpenLiked: () => void;
   onOpenSearch: () => void;
   onOpenSettings: () => void;
+  onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
+  onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
 }
 
 const HomeViewInner: React.FC<Props> = ({
@@ -50,6 +52,8 @@ const HomeViewInner: React.FC<Props> = ({
   onOpenLiked,
   onOpenSearch,
   onOpenSettings,
+  onOpenArtist,
+  onOpenAlbum,
 }) => {
   const greeting = (() => {
     const h = new Date().getHours();
@@ -231,8 +235,45 @@ const HomeViewInner: React.FC<Props> = ({
                   <div className="track-main">
                     <div className="track-name">{tr.title}</div>
                     <div className="track-sub">
-                      {tr.artist}
-                      {tr.album ? ` · ${tr.album}` : ""}
+                      {tr.artist_id && (tr.source === "spotify_api" || tr.source === "youtube") ? (
+                        <button
+                          type="button"
+                          className="inline-entity-link"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenArtist(
+                              tr.artist_id!,
+                              tr.source === "youtube" ? "youtube" : "spotify_api"
+                            );
+                          }}
+                        >
+                          {tr.artist}
+                        </button>
+                      ) : (
+                        tr.artist
+                      )}
+                      {tr.album && (
+                        <>
+                          {" · "}
+                          {tr.album_id && (tr.source === "spotify_api" || tr.source === "youtube") ? (
+                            <button
+                              type="button"
+                              className="inline-entity-link"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenAlbum(
+                                  tr.album_id!,
+                                  tr.source === "youtube" ? "youtube" : "spotify_api"
+                                );
+                              }}
+                            >
+                              {tr.album}
+                            </button>
+                          ) : (
+                            tr.album
+                          )}
+                        </>
+                      )}
                     </div>
                   </div>
                   <div className="track-dur">

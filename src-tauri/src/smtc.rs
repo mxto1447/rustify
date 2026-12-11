@@ -240,6 +240,8 @@ mod win_smtc {
                 source: "smtc".to_string(),
                 local_path: None,
                 explicit: false,
+                artist_id: None,
+                album_id: None,
             }),
             progress_ms,
             duration_ms,

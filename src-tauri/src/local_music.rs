@@ -63,6 +63,8 @@ fn walk_dir(dir: &Path, depth: usize, out: &mut Vec<TrackInfo>) {
                     source: "local".to_string(),
                     local_path: Some(full),
                     explicit: false,
+                    artist_id: None,
+                    album_id: None,
                 });
             }
         }

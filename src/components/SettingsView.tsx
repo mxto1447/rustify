@@ -6,22 +6,26 @@ import {
   Copy,
   Cpu,
   ExternalLink,
+  Gamepad2,
   Headphones,
   Loader2,
   LogIn,
   LogOut,
+  Palette,
   Play,
+  Power,
   Radio,
   RefreshCw,
   Square,
 } from "lucide-react";
-import { isTauriRuntime } from "../api";
-import type { SoloistStatus } from "../types";
+import { api, isTauriRuntime } from "../api";
+import type { AppSettings, ScrobbleStatus, SoloistStatus } from "../types";
 
 const SOLOIST_KEY_URL = "https://developer.spotify.com/dashboard/soloist";
 const SPOTIFY_DASHBOARD_URL = "https://developer.spotify.com/dashboard";
 
 interface Props {
+  settings: AppSettings;
   clientId: string;
   clientSecret: string;
   redirectUri: string;
@@ -31,6 +35,8 @@ interface Props {
   soloistApiKey: string;
   soloistExePath: string;
   soloistStatus: SoloistStatus | null;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onShowToast: (msg: string) => void;
   onLogin: (clientId: string, clientSecret: string, redirectUri: string) => Promise<void>;
   onLogout: () => Promise<void>;
   onStartSoloist: (apiKey: string, exePath: string) => Promise<void>;
@@ -40,6 +46,7 @@ interface Props {
 }
 
 export const SettingsView: React.FC<Props> = ({
+  settings,
   clientId,
   clientSecret,
   redirectUri,
@@ -49,6 +56,8 @@ export const SettingsView: React.FC<Props> = ({
   soloistApiKey,
   soloistExePath,
   soloistStatus,
+  onUpdateSettings,
+  onShowToast,
   onLogin,
   onLogout,
   onStartSoloist,
@@ -65,6 +74,15 @@ export const SettingsView: React.FC<Props> = ({
   const [busy, setBusy] = useState(false);
   const [soloBusy, setSoloBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [autostart, setAutostart] = useState(settings.open_at_login);
+  const [scrobbleInfo, setScrobbleInfo] = useState<ScrobbleStatus | null>(null);
+  const [lfmToken, setLfmToken] = useState<string | null>(null);
+  const [lfmBusy, setLfmBusy] = useState(false);
+
+  useEffect(() => {
+    void api.getAutostartEnabled().then(setAutostart).catch(() => {});
+    void api.scrobbleStatus().then(setScrobbleInfo).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (clientId) setInputCid(clientId);
@@ -369,10 +387,261 @@ export const SettingsView: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Shortcuts */}
+      {/* Apariencia y Temas Adaptativos (Sonora) */}
+      <div className="glass-panel" style={{ marginBottom: 16 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 15, marginBottom: 8 }}>
+          <Palette size={17} color="var(--accent)" />
+          Apariencia y Temas Adaptativos
+        </div>
+        <div className="pill-tabs" style={{ marginBottom: 12 }}>
+          {(
+            [
+              ["adaptive", "Adaptativo"],
+              ["midnight", "Medianoche"],
+              ["oled", "OLED Negro"],
+              ["nord", "Nord Frío"],
+              ["rose", "Rosa Oscuro"],
+              ["emerald", "Esmeralda"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`pill-tab ${settings.theme_preset === id ? "active" : ""}`}
+              onClick={() => onUpdateSettings({ theme_preset: id })}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className={`glass-btn ${settings.adaptive_theme ? "primary" : ""}`}
+            onClick={() => onUpdateSettings({ adaptive_theme: !settings.adaptive_theme })}
+          >
+            Color de acento desde carátula: {settings.adaptive_theme ? "Activado" : "Desactivado"}
+          </button>
+          <button
+            type="button"
+            className={`glass-btn ${settings.lyrics_romanization ? "primary" : ""}`}
+            onClick={() => onUpdateSettings({ lyrics_romanization: !settings.lyrics_romanization })}
+          >
+            Romanización en letras: {settings.lyrics_romanization ? "Activada" : "Desactivada"}
+          </button>
+        </div>
+      </div>
+
+      {/* Discord Rich Presence */}
+      <div className="glass-panel" style={{ marginBottom: 16 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 15 }}>
+            <Gamepad2 size={17} color="#5865F2" />
+            Discord Rich Presence (IPC Nativo en Rust)
+          </div>
+          <button
+            type="button"
+            className={`glass-btn ${settings.discord_rpc_enabled ? "primary" : ""}`}
+            onClick={() =>
+              onUpdateSettings({ discord_rpc_enabled: !settings.discord_rpc_enabled })
+            }
+          >
+            {settings.discord_rpc_enabled ? "Activado" : "Desactivado"}
+          </button>
+        </div>
+        <p style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginBottom: 12 }}>
+          Muestra lo que escuchas en Spotify, YouTube Music o archivos locales directamente en tu perfil de Discord sin procesos extra.
+        </p>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+          <button
+            type="button"
+            className={`glass-btn ${settings.discord_show_album ? "primary" : ""}`}
+            onClick={() =>
+              onUpdateSettings({ discord_show_album: !settings.discord_show_album })
+            }
+          >
+            Mostrar álbum: {settings.discord_show_album ? "Sí" : "No"}
+          </button>
+          <div className="pill-tabs" style={{ marginBottom: 0 }}>
+            {(
+              [
+                ["source", "Insignia: Fuente"],
+                ["rustify", "Insignia: Rustify"],
+                ["none", "Sin insignia"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`pill-tab ${settings.discord_small_badge === id ? "active" : ""}`}
+                onClick={() => onUpdateSettings({ discord_small_badge: id })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Scrobbling (Last.fm, ListenBrainz, Maloja) */}
+      <div className="glass-panel" style={{ marginBottom: 16 }}>
+        <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 6 }}>
+          Scrobbling (Last.fm · ListenBrainz · Maloja)
+        </div>
+        <p style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginBottom: 12 }}>
+          Registra automáticamente tus reproducciones al superar la mitad de la pista o 4 minutos.
+          {scrobbleInfo?.last_scrobble ? ` Último scrobble: ${scrobbleInfo.last_scrobble}` : ""}
+        </p>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ink-secondary)" }}>
+            Last.fm {settings.lastfm_username ? `· Conectado como ${settings.lastfm_username}` : ""}
+          </div>
+          {!settings.lastfm_session_key ? (
+            <>
+              <div style={{ display: "flex", gap: 8 }}>
+                <input
+                  type="text"
+                  className="text-input"
+                  value={settings.lastfm_api_key}
+                  onChange={(e) => onUpdateSettings({ lastfm_api_key: e.target.value })}
+                  placeholder="Last.fm API Key"
+                  style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}
+                />
+                <input
+                  type="password"
+                  className="text-input"
+                  value={settings.lastfm_api_secret}
+                  onChange={(e) => onUpdateSettings({ lastfm_api_secret: e.target.value })}
+                  placeholder="Last.fm API Secret"
+                  style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}
+                />
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="glass-btn"
+                  disabled={lfmBusy || !settings.lastfm_api_key.trim() || !settings.lastfm_api_secret.trim()}
+                  onClick={async () => {
+                    setLfmBusy(true);
+                    try {
+                      const [tok, url] = await api.lastfmBeginAuth(
+                        settings.lastfm_api_key,
+                        settings.lastfm_api_secret
+                      );
+                      setLfmToken(tok);
+                      await openExternal(url);
+                      onShowToast("Autoriza Rustify en Last.fm y pulsa Completar vinculación");
+                    } catch (e) {
+                      onShowToast(String(e));
+                    } finally {
+                      setLfmBusy(false);
+                    }
+                  }}
+                >
+                  <ExternalLink size={13} />
+                  1. Autorizar en Last.fm
+                </button>
+                {lfmToken && (
+                  <button
+                    type="button"
+                    className="glass-btn primary"
+                    disabled={lfmBusy}
+                    onClick={async () => {
+                      setLfmBusy(true);
+                      try {
+                        const [sk, user] = await api.lastfmCompleteAuth(
+                          settings.lastfm_api_key,
+                          settings.lastfm_api_secret,
+                          lfmToken
+                        );
+                        onUpdateSettings({ lastfm_session_key: sk, lastfm_username: user });
+                        setLfmToken(null);
+                        onShowToast(`Last.fm vinculado como ${user}`);
+                      } catch (e) {
+                        onShowToast(String(e));
+                      } finally {
+                        setLfmBusy(false);
+                      }
+                    }}
+                  >
+                    2. Completar vinculación
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <div>
+              <button
+                type="button"
+                className="glass-btn"
+                onClick={() => onUpdateSettings({ lastfm_session_key: "", lastfm_username: "" })}
+              >
+                Desconectar Last.fm ({settings.lastfm_username})
+              </button>
+            </div>
+          )}
+
+          <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ink-secondary)", marginTop: 4 }}>
+            ListenBrainz & Maloja
+          </div>
+          <input
+            type="password"
+            className="text-input"
+            value={settings.listenbrainz_token}
+            onChange={(e) => onUpdateSettings({ listenbrainz_token: e.target.value })}
+            placeholder="ListenBrainz User Token (opcional)"
+            style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}
+          />
+          <div style={{ display: "flex", gap: 8 }}>
+            <input
+              type="text"
+              className="text-input"
+              value={settings.maloja_url}
+              onChange={(e) => onUpdateSettings({ maloja_url: e.target.value })}
+              placeholder="URL de Maloja (ej. http://localhost:42010)"
+              style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}
+            />
+            <input
+              type="password"
+              className="text-input"
+              value={settings.maloja_api_key}
+              onChange={(e) => onUpdateSettings({ maloja_api_key: e.target.value })}
+              placeholder="Maloja API Key"
+              style={{ flex: 1, fontFamily: "var(--font-mono)", fontSize: 12 }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Sistema y Atajos */}
       <div className="glass-panel">
-        <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 12 }}>
-          Atajos de teclado
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 15 }}>
+            <Power size={16} color="var(--accent)" />
+            Sistema y Atajos de teclado
+          </div>
+          <button
+            type="button"
+            className={`glass-btn ${autostart ? "primary" : ""}`}
+            onClick={async () => {
+              const next = !autostart;
+              try {
+                await api.setAutostartEnabled(next);
+                setAutostart(next);
+                onUpdateSettings({ open_at_login: next });
+                onShowToast(
+                  next
+                    ? "Rustify se iniciará al encender Windows"
+                    : "Inicio automático desactivado"
+                );
+              } catch (e) {
+                onShowToast(String(e));
+              }
+            }}
+          >
+            Iniciar con Windows: {autostart ? "Sí" : "No"}
+          </button>
         </div>
         <div
           style={{
@@ -384,12 +653,17 @@ export const SettingsView: React.FC<Props> = ({
           }}
         >
           <div><span className="kbd-hint">Espacio</span> Reproducir / Pausar</div>
-          <div><span className="kbd-hint">Ctrl K</span> Buscar canción</div>
+          <div><span className="kbd-hint">Ctrl P</span> Paleta de comandos Sonora</div>
+          <div><span className="kbd-hint">Ctrl K</span> / <span className="kbd-hint">/</span> Buscar canción</div>
+          <div><span className="kbd-hint">Ctrl → / ←</span> Pista siguiente / anterior</div>
+          <div><span className="kbd-hint">Shift → / ←</span> Saltar ±10 s</div>
+          <div><span className="kbd-hint">M</span> Silenciar audio</div>
           <div><span className="kbd-hint">F</span> Fullscreen Apple Music</div>
           <div><span className="kbd-hint">L</span> Letras sincronizadas</div>
           <div><span className="kbd-hint">Q</span> Cola de reproducción</div>
           <div><span className="kbd-hint">W</span> Fondos Wallpaper Engine</div>
           <div><span className="kbd-hint">Z</span> Modo Zen</div>
+          <div><span className="kbd-hint">Alt 1..6</span> Cambiar de sección</div>
         </div>
       </div>
     </div>
