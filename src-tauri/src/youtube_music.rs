@@ -30,6 +30,7 @@ struct CachedStream {
 static YTM_HTTP: OnceLock<Client> = OnceLock::new();
 static YTM_STREAM_HTTP: OnceLock<Client> = OnceLock::new();
 static STREAM_CACHE: OnceLock<Mutex<HashMap<String, CachedStream>>> = OnceLock::new();
+static VISITOR_DATA_CACHE: OnceLock<Mutex<Option<(String, Instant)>>> = OnceLock::new();
 
 pub fn ytm_client() -> &'static Client {
     YTM_HTTP.get_or_init(|| {
@@ -56,10 +57,58 @@ pub fn ytm_stream_client() -> &'static Client {
 pub async fn invalidate_stream_cache(video_id: &str) {
     let mut cache = stream_cache().lock().await;
     cache.remove(video_id.trim());
+    drop(cache);
+    *visitor_data_cache().lock().await = None;
 }
 
 fn stream_cache() -> &'static Mutex<HashMap<String, CachedStream>> {
     STREAM_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn visitor_data_cache() -> &'static Mutex<Option<(String, Instant)>> {
+    VISITOR_DATA_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+async fn get_visitor_data() -> Option<String> {
+    {
+        let cache = visitor_data_cache().lock().await;
+        if let Some((ref vd, expires_at)) = *cache {
+            if expires_at > Instant::now() {
+                return Some(vd.clone());
+            }
+        }
+    }
+
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20250101.00.00"
+            }
+        }
+    });
+
+    let resp = ytm_client()
+        .post("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+        .json(&body)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    let data: Value = resp.json().await.ok()?;
+    let vd = data
+        .pointer("/responseContext/visitorData")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+
+    *visitor_data_cache().lock().await =
+        Some((vd.clone(), Instant::now() + Duration::from_secs(30 * 60)));
+
+    Some(vd)
 }
 
 fn web_remix_context() -> Value {
@@ -744,42 +793,83 @@ pub async fn resolve_audio_stream(video_id: &str) -> Result<ResolvedStream, Stri
     Ok(resolved)
 }
 
+fn score_audio_mime(mime: &str, bitrate: u64) -> Option<u64> {
+    let lower = mime.to_ascii_lowercase();
+    if !lower.starts_with("audio/") {
+        return None;
+    }
+    if ["ac-3", "ec-3", "dtsc", "dtse", "dtsh"]
+        .iter()
+        .any(|codec| lower.contains(codec))
+    {
+        return None;
+    }
+    if lower.contains("audio/mp4") && lower.contains("mp4a") {
+        Some(bitrate + 2_000_000)
+    } else if lower.contains("audio/webm") && lower.contains("opus") {
+        Some(bitrate + 1_000_000)
+    } else {
+        Some(bitrate)
+    }
+}
+
 async fn resolve_via_innertube_clients(video_id: &str) -> Option<ResolvedStream> {
+    let visitor_data = get_visitor_data().await;
     let clients = [
         (
-            "ANDROID_VR",
-            "1.60.19",
-            "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 14; Quest 3 Build/UP1A.231005.007) gzip",
+            "28",
+            "1.65.10",
+            "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             json!({
                 "clientName": "ANDROID_VR",
-                "clientVersion": "1.60.19",
-                "androidSdkVersion": 34,
+                "clientVersion": "1.65.10",
+                "androidSdkVersion": 32,
                 "deviceMake": "Oculus",
                 "deviceModel": "Quest 3",
+                "osName": "Android",
+                "osVersion": "12L",
+                "hl": "en",
+                "gl": "US"
+            }),
+        ),
+        (
+            "5",
+            "20.10.4",
+            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            json!({
+                "clientName": "IOS",
+                "clientVersion": "20.10.4",
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.2.22D82",
+                "hl": "en",
+                "gl": "US"
+            }),
+        ),
+        (
+            "3",
+            "20.10.38",
+            "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+            json!({
+                "clientName": "ANDROID",
+                "clientVersion": "20.10.38",
+                "androidSdkVersion": 34,
                 "osName": "Android",
                 "osVersion": "14",
                 "hl": "en",
                 "gl": "US"
             }),
         ),
-        (
-            "IOS",
-            "19.45.4",
-            "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
-            json!({
-                "clientName": "IOS",
-                "clientVersion": "19.45.4",
-                "deviceMake": "Apple",
-                "deviceModel": "iPhone16,2",
-                "osName": "iPhone",
-                "osVersion": "18.1.0.22B83",
-                "hl": "en",
-                "gl": "US"
-            }),
-        ),
     ];
 
-    for (_, _, ua, client_ctx) in clients {
+    for (client_id, client_version, ua, mut client_ctx) in clients {
+        if let Some(ref vd) = visitor_data {
+            if let Some(obj) = client_ctx.as_object_mut() {
+                obj.insert("visitorData".to_string(), json!(vd));
+            }
+        }
+
         let body = json!({
             "context": { "client": client_ctx },
             "videoId": video_id,
@@ -787,13 +877,17 @@ async fn resolve_via_innertube_clients(video_id: &str) -> Option<ResolvedStream>
             "racyCheckOk": true
         });
 
-        let Ok(resp) = ytm_client()
+        let mut req = ytm_client()
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .header("User-Agent", ua)
-            .json(&body)
-            .send()
-            .await
-        else {
+            .header("X-YouTube-Client-Name", client_id)
+            .header("X-YouTube-Client-Version", client_version);
+
+        if let Some(ref vd) = visitor_data {
+            req = req.header("X-Goog-Visitor-Id", vd);
+        }
+
+        let Ok(resp) = req.json(&body).send().await else {
             continue;
         };
         if !resp.status().is_success() {
@@ -814,14 +908,9 @@ async fn resolve_via_innertube_clients(video_id: &str) -> Option<ResolvedStream>
                         continue;
                     };
                     let mime = fmt.get("mimeType").and_then(|m| m.as_str()).unwrap_or("");
-                    if !mime.starts_with("audio/") {
-                        continue;
-                    }
                     let bitrate = fmt.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
-                    let score = if mime.contains("audio/mp4") {
-                        bitrate + 1_000_000
-                    } else {
-                        bitrate
+                    let Some(score) = score_audio_mime(mime, bitrate) else {
+                        continue;
                     };
                     let content_length = fmt
                         .get("contentLength")
@@ -898,4 +987,45 @@ async fn resolve_via_ytdlp(video_id: &str) -> Result<ResolvedStream, String> {
         user_agent: "Mozilla/5.0".to_string(),
         content_length: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn score_audio_mime_prefers_aac_and_skips_surround() {
+        let aac = score_audio_mime(r#"audio/mp4; codecs="mp4a.40.2""#, 130_000).unwrap();
+        let opus = score_audio_mime(r#"audio/webm; codecs="opus""#, 160_000).unwrap();
+        let other = score_audio_mime("audio/ogg", 160_000).unwrap();
+        assert!(aac > opus);
+        assert!(opus > other);
+
+        assert!(score_audio_mime(r#"audio/mp4; codecs="ec-3""#, 256_000).is_none());
+        assert!(score_audio_mime(r#"audio/mp4; codecs="ac-3""#, 256_000).is_none());
+        assert!(score_audio_mime(r#"video/mp4; codecs="avc1""#, 500_000).is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live network access to YouTube InnerTube"]
+    async fn live_resolve_ytm_stream() {
+        let resolved = resolve_audio_stream("czj6Yp-Kfz4")
+            .await
+            .expect("resolve_audio_stream should succeed");
+        assert_eq!(resolved.mime_type, "audio/mp4");
+
+        let resp = ytm_stream_client()
+            .get(&resolved.url)
+            .header("User-Agent", &resolved.user_agent)
+            .header(reqwest::header::RANGE, "bytes=0-65535")
+            .send()
+            .await
+            .expect("upstream stream GET should succeed");
+        let status = resp.status().as_u16();
+        assert!(
+            status == 206 || status == 200,
+            "unexpected upstream status: {}",
+            status
+        );
+    }
 }

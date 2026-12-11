@@ -135,10 +135,6 @@ fn compute_upstream_range(client_range: Option<&str>, content_length: Option<u64
         }
         return Some(raw.to_string());
     }
-    if let Some(total) = content_length.filter(|&t| t > 0) {
-        let end = (WINDOW_BYTES - 1).min(total - 1);
-        return Some(format!("bytes=0-{}", end));
-    }
     None
 }
 
@@ -319,4 +315,26 @@ async fn stream_file_with_range(path: &Path, headers: &HeaderMap) -> Response {
         .header(header::CACHE_CONTROL, "public, max-age=3600")
         .body(bounded_file_stream(file, file_size))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_upstream_range;
+
+    #[test]
+    fn compute_upstream_range_respects_missing_and_open_ranges() {
+        assert_eq!(compute_upstream_range(None, Some(2_500_000)), None);
+        assert_eq!(
+            compute_upstream_range(Some("bytes=0-"), Some(2_500_000)),
+            Some("bytes=0-1048575".to_string())
+        );
+        assert_eq!(
+            compute_upstream_range(Some("bytes=2000000-"), Some(2_500_000)),
+            Some("bytes=2000000-2499999".to_string())
+        );
+        assert_eq!(
+            compute_upstream_range(Some("bytes=0-65535"), Some(2_500_000)),
+            Some("bytes=0-65535".to_string())
+        );
+    }
 }
