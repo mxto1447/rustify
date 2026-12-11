@@ -1,24 +1,32 @@
 mod audio_player;
+mod autostart;
 mod config;
+mod discord_rpc;
+mod eq_profiles;
 mod live_capture;
 mod local_music;
 mod lyrics;
 mod media_server;
 mod models;
 pub mod perf;
+mod scrobble;
 mod smtc;
 mod soloist;
 mod spotify_api;
 mod updater;
 mod wallpaper_engine;
+mod youtube_music;
 
 use audio_player::NativeAudioPlayer;
+use discord_rpc::DiscordRpcManager;
 use media_server::MediaServerState;
 use models::{
-    AppSettings, BootstrapInfo, ConnectDevice, LyricsResponse, NowPlayingState, PlaylistSummary,
-    QueueState, SearchResults, SoloistStatus, TrackInfo, UnifiedLoginResult, UpdateStatusInfo,
-    WallpaperEngineStatus, WallpaperItem,
+    AlbumPage, AlbumSummary, AppSettings, ArtistPage, BootstrapInfo, ConnectDevice, EqProfile,
+    HistoryEntry, LyricsResponse, NowPlayingState, PlaylistSummary, QueueState, ScrobbleStatus,
+    SearchResults, SoloistStatus, TrackInfo, UnifiedLoginResult, UpdateStatusInfo,
+    WallpaperEngineStatus, WallpaperItem, YtmHomeSection, YtmSearchResults,
 };
+use scrobble::ScrobbleManager;
 use soloist::SoloistManager;
 use spotify_api::{SpotifyClient, OAUTH_REDIRECT_URI};
 use std::path::PathBuf;
@@ -32,6 +40,8 @@ pub struct AppState {
     pub spotify: Arc<SpotifyClient>,
     pub native_player: Arc<NativeAudioPlayer>,
     pub soloist: Arc<SoloistManager>,
+    pub discord_rpc: Arc<DiscordRpcManager>,
+    pub scrobble: Arc<ScrobbleManager>,
 }
 
 #[tauri::command]
@@ -132,10 +142,16 @@ async fn soloist_activate(state: State<'_, AppState>) -> Result<SoloistStatus, S
 }
 
 #[tauri::command]
-fn save_app_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<(), String> {
+async fn save_app_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<(), String> {
     config::save_settings(&settings)?;
     if let Ok(mut guard) = state.settings.write() {
-        *guard = settings;
+        *guard = settings.clone();
+    }
+    if !settings.discord_rpc_enabled {
+        state
+            .discord_rpc
+            .sync_presence(&settings, None, false, 0, 0)
+            .await;
     }
     Ok(())
 }
@@ -185,15 +201,44 @@ fn apply_wallpaper_to_desktop(
     wallpaper_engine::apply_wallpaper_to_desktop(&file_path, monitor_index)
 }
 
+async fn sync_sonora_integrations(state: &AppState, snap: &NowPlayingState) {
+    let settings = match state.settings.read() {
+        Ok(guard) => guard.clone(),
+        Err(_) => return,
+    };
+    state
+        .discord_rpc
+        .sync_presence(
+            &settings,
+            snap.track.as_ref(),
+            snap.is_playing,
+            snap.progress_ms,
+            snap.duration_ms,
+        )
+        .await;
+    state
+        .scrobble
+        .on_playback_update(
+            &settings,
+            snap.track.as_ref(),
+            snap.is_playing,
+            snap.progress_ms,
+            snap.duration_ms,
+        )
+        .await;
+}
+
 #[tauri::command]
 async fn get_now_playing(state: State<'_, AppState>) -> Result<NowPlayingState, String> {
     // 1. Prefer official Spotify Soloist headless audio engine when running & playing
     if let Some(soloist_state) = state.soloist.get_now_playing().await {
+        sync_sonora_integrations(&state, &soloist_state).await;
         return Ok(soloist_state);
     }
 
     // 2. Fallback to Rustify's built-in Rust librespot audio player when active
     if let Some(native_state) = state.native_player.get_now_playing().await {
+        sync_sonora_integrations(&state, &native_state).await;
         return Ok(native_state);
     }
 
@@ -203,6 +248,7 @@ async fn get_now_playing(state: State<'_, AppState>) -> Result<NowPlayingState, 
     if connected {
         if let Ok(Some(api_state)) = state.spotify.get_playback_state().await {
             if api_state.track.is_some() {
+                sync_sonora_integrations(&state, &api_state).await;
                 return Ok(api_state);
             }
         }
@@ -216,6 +262,7 @@ async fn get_now_playing(state: State<'_, AppState>) -> Result<NowPlayingState, 
         .flatten();
 
     if let Some(st) = smtc_state {
+        sync_sonora_integrations(&state, &st).await;
         return Ok(st);
     }
 
@@ -824,6 +871,161 @@ fn open_spotify_desktop() -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn spotify_get_artist_page(
+    state: State<'_, AppState>,
+    artist_id: String,
+) -> Result<ArtistPage, String> {
+    state.spotify.get_artist_page(&artist_id).await
+}
+
+#[tauri::command]
+async fn spotify_get_album_page(
+    state: State<'_, AppState>,
+    album_id: String,
+) -> Result<AlbumPage, String> {
+    state.spotify.get_album_page(&album_id).await
+}
+
+#[tauri::command]
+async fn spotify_get_new_releases(state: State<'_, AppState>) -> Result<Vec<AlbumSummary>, String> {
+    state.spotify.get_new_releases().await
+}
+
+#[tauri::command]
+async fn spotify_get_radio(
+    state: State<'_, AppState>,
+    seed_track_id: String,
+    artist_id: Option<String>,
+    artist_name: String,
+) -> Result<Vec<TrackInfo>, String> {
+    state
+        .spotify
+        .get_radio_tracks(&seed_track_id, artist_id.as_deref(), &artist_name)
+        .await
+}
+
+#[tauri::command]
+async fn ytm_search(query: String) -> Result<YtmSearchResults, String> {
+    youtube_music::search(&query).await
+}
+
+#[tauri::command]
+async fn ytm_get_home() -> Result<Vec<YtmHomeSection>, String> {
+    youtube_music::get_home().await
+}
+
+#[tauri::command]
+async fn ytm_get_artist_page(browse_id: String) -> Result<ArtistPage, String> {
+    youtube_music::get_artist_page(&browse_id).await
+}
+
+#[tauri::command]
+async fn ytm_get_album_page(browse_id: String) -> Result<AlbumPage, String> {
+    youtube_music::get_album_page(&browse_id).await
+}
+
+#[tauri::command]
+async fn get_listening_history() -> Result<Vec<HistoryEntry>, String> {
+    tokio::task::spawn_blocking(scrobble::get_history)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clear_listening_history() -> Result<(), String> {
+    tokio::task::spawn_blocking(scrobble::clear_history)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn report_playback_activity(
+    state: State<'_, AppState>,
+    track: Option<TrackInfo>,
+    is_playing: bool,
+    progress_ms: u64,
+    duration_ms: u64,
+) -> Result<(), String> {
+    let settings = state
+        .settings
+        .read()
+        .map_err(|e| e.to_string())?
+        .clone();
+    state
+        .discord_rpc
+        .sync_presence(&settings, track.as_ref(), is_playing, progress_ms, duration_ms)
+        .await;
+    state
+        .scrobble
+        .on_playback_update(&settings, track.as_ref(), is_playing, progress_ms, duration_ms)
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn scrobble_status(state: State<'_, AppState>) -> Result<ScrobbleStatus, String> {
+    let settings = state
+        .settings
+        .read()
+        .map_err(|e| e.to_string())?
+        .clone();
+    Ok(state.scrobble.status(&settings).await)
+}
+
+#[tauri::command]
+async fn lastfm_begin_auth(api_key: String, api_secret: String) -> Result<(String, String), String> {
+    scrobble::lastfm_begin_auth(&api_key, &api_secret).await
+}
+
+#[tauri::command]
+async fn lastfm_complete_auth(
+    state: State<'_, AppState>,
+    api_key: String,
+    api_secret: String,
+    token: String,
+) -> Result<(String, String), String> {
+    let (sk, user) = scrobble::lastfm_complete_auth(&api_key, &api_secret, &token).await?;
+    if let Ok(mut guard) = state.settings.write() {
+        guard.lastfm_api_key = api_key;
+        guard.lastfm_api_secret = api_secret;
+        guard.lastfm_session_key = sk.clone();
+        guard.lastfm_username = user.clone();
+        let _ = config::save_settings(&guard);
+    }
+    Ok((sk, user))
+}
+
+#[tauri::command]
+fn list_eq_profiles() -> Vec<EqProfile> {
+    eq_profiles::list_profiles()
+}
+
+#[tauri::command]
+fn save_eq_profile(profile: EqProfile) -> Result<(), String> {
+    eq_profiles::save_profile(profile)
+}
+
+#[tauri::command]
+fn delete_eq_profile(name: String) -> Result<(), String> {
+    eq_profiles::delete_profile(&name)
+}
+
+#[tauri::command]
+fn get_autostart_enabled() -> bool {
+    autostart::get_autostart_enabled()
+}
+
+#[tauri::command]
+fn set_autostart_enabled(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    autostart::set_autostart_enabled(enabled)?;
+    if let Ok(mut guard) = state.settings.write() {
+        guard.open_at_login = enabled;
+        let _ = config::save_settings(&guard);
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     updater::cleanup_old_update_files();
@@ -843,6 +1045,8 @@ pub fn run() {
         spotify: Arc::new(SpotifyClient::with_initial_tokens(restored_tokens)),
         native_player: NativeAudioPlayer::new(),
         soloist: SoloistManager::new(),
+        discord_rpc: Arc::new(DiscordRpcManager::new()),
+        scrobble: Arc::new(ScrobbleManager::new()),
     };
 
     tauri::Builder::default()
@@ -992,6 +1196,25 @@ pub fn run() {
             get_lyrics,
             scan_local_music,
             open_spotify_desktop,
+            spotify_get_artist_page,
+            spotify_get_album_page,
+            spotify_get_new_releases,
+            spotify_get_radio,
+            ytm_search,
+            ytm_get_home,
+            ytm_get_artist_page,
+            ytm_get_album_page,
+            get_listening_history,
+            clear_listening_history,
+            report_playback_activity,
+            scrobble_status,
+            lastfm_begin_auth,
+            lastfm_complete_auth,
+            list_eq_profiles,
+            save_eq_profile,
+            delete_eq_profile,
+            get_autostart_enabled,
+            set_autostart_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rustify");

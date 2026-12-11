@@ -2,14 +2,19 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { hasSpotifySession } from "./session";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, isTauriRuntime, mediaFileUrl } from "./api";
+import { api, isTauriRuntime, mediaFileUrl, ytmStreamUrl } from "./api";
 import { audioEngine } from "./audioEngine";
 import rustifyLogo from "./assets/rustify-logo.png";
+import { AlbumView } from "./components/AlbumView";
 import { AppleMusicFullscreen } from "./components/AppleMusicFullscreen";
+import { ArtistView } from "./components/ArtistView";
 import { BackgroundLayer } from "./components/BackgroundLayer";
 import { ChangelogView } from "./components/ChangelogView";
+import { CommandPalette } from "./components/CommandPalette";
+import { CoverLightbox } from "./components/CoverLightbox";
 import { DevicesModal } from "./components/DevicesModal";
 import { EqualizerView } from "./components/EqualizerView";
+import { HistoryView } from "./components/HistoryView";
 import { HomeView } from "./components/HomeView";
 import { LibrarySection, LibraryView } from "./components/LibraryView";
 import { LoginView } from "./components/LoginView";
@@ -22,6 +27,7 @@ import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { WallpaperView } from "./components/WallpaperView";
+import { YouTubeMusicView } from "./components/YouTubeMusicView";
 import type {
   AppSettings,
   ConnectDevice,
@@ -64,6 +70,21 @@ const DEFAULT_SETTINGS: AppSettings = {
   eq_bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   visualizer_style: "bars",
   sidebar_collapsed: false,
+  theme_preset: "adaptive",
+  adaptive_theme: true,
+  lyrics_romanization: true,
+  open_at_login: false,
+  discord_rpc_enabled: false,
+  discord_client_id: "1336795384136278046",
+  discord_show_album: true,
+  discord_small_badge: "source",
+  lastfm_api_key: "",
+  lastfm_api_secret: "",
+  lastfm_session_key: "",
+  lastfm_username: "",
+  listenbrainz_token: "",
+  maloja_url: "",
+  maloja_api_key: "",
 };
 
 const DEFAULT_NOW_PLAYING: NowPlayingState = {
@@ -119,12 +140,12 @@ export default function App() {
   const lastSyncEpochRef = useRef<number>(Date.now());
   const lastBaseProgressRef = useRef<number>(0);
 
-  const [currentVersion, setCurrentVersion] = useState("1.1.0");
+  const [currentVersion, setCurrentVersion] = useState("1.2.0");
   const [updateInfo, setUpdateInfo] = useState<UpdateStatusInfo>({
-    current_version: "1.1.0",
-    latest_version: "1.1.0",
+    current_version: "1.2.0",
+    latest_version: "1.2.0",
     update_available: false,
-    release_title: "Rustify v1.1.0",
+    release_title: "Rustify v1.2.0",
     release_notes: null,
     published_at: null,
     html_url: "https://github.com/mxto1447/rustify/releases",
@@ -138,7 +159,24 @@ export default function App() {
 
   const [localTracks, setLocalTracks] = useState<TrackInfo[]>([]);
   const [localActiveTrack, setLocalActiveTrack] = useState<TrackInfo | null>(null);
+  const [ytmQueue, setYtmQueue] = useState<TrackInfo[]>([]);
   const [localVolume, setLocalVolume] = useState(80);
+  const [selectedArtist, setSelectedArtist] = useState<{
+    id: string;
+    source: "spotify_api" | "youtube";
+  } | null>(null);
+  const [selectedAlbum, setSelectedAlbum] = useState<{
+    id: string;
+    source: "spotify_api" | "youtube";
+  } | null>(null);
+  const [prevTab, setPrevTab] = useState<NavTab>("home");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [extSearchQuery, setExtSearchQuery] = useState("");
+  const [coverLightbox, setCoverLightbox] = useState<{
+    url: string;
+    title: string;
+    subtitle: string;
+  } | null>(null);
 
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
@@ -180,6 +218,38 @@ export default function App() {
     setSettings(next);
     void api.saveSettings(next);
   }, []);
+
+  const updateSettingsPatch = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next: AppSettings = { ...prev, ...patch };
+      void api.saveSettings(next);
+      return next;
+    });
+  }, []);
+
+  const openArtistPage = useCallback(
+    (id: string, source: "spotify_api" | "youtube") => {
+      setZenMode(false);
+      setActiveTab((cur) => {
+        if (cur !== "artist" && cur !== "album") setPrevTab(cur);
+        return "artist";
+      });
+      setSelectedArtist({ id, source });
+    },
+    []
+  );
+
+  const openAlbumPage = useCallback(
+    (id: string, source: "spotify_api" | "youtube") => {
+      setZenMode(false);
+      setActiveTab((cur) => {
+        if (cur !== "artist" && cur !== "album") setPrevTab(cur);
+        return "album";
+      });
+      setSelectedAlbum({ id, source });
+    },
+    []
+  );
 
   const updateWallpaperSettings = useCallback((patch: Partial<WallpaperSettings>) => {
     setSettings((prev) => {
@@ -236,6 +306,8 @@ export default function App() {
   soloistPairedRef.current = Boolean(soloistStatus?.paired);
   const localActiveTrackRef = useRef<TrackInfo | null>(null);
   localActiveTrackRef.current = localActiveTrack;
+  const ytmQueueRef = useRef<TrackInfo[]>([]);
+  ytmQueueRef.current = ytmQueue;
   const localVolumeRef = useRef(localVolume);
   localVolumeRef.current = localVolume;
 
@@ -260,12 +332,14 @@ export default function App() {
 
   const syncNowPlaying = useCallback(async () => {
     const locTrack = localActiveTrackRef.current;
-    if (locTrack && audioEngine.isPlaying()) {
+    if (locTrack) {
       const prog = audioEngine.getProgressMs();
-      const dur = audioEngine.getDurationMs();
+      const dur = audioEngine.getDurationMs() || locTrack.duration_ms;
+      const isYtm = locTrack.source === "youtube";
+      const playing = audioEngine.isPlaying();
       setNowPlaying({
-        is_playing: true,
-        source: "local",
+        is_playing: playing,
+        source: isYtm ? "youtube" : "local",
         track: { ...locTrack, duration_ms: dur },
         progress_ms: prog,
         duration_ms: dur,
@@ -273,13 +347,16 @@ export default function App() {
         shuffle: false,
         repeat_mode: "off",
         is_liked: false,
-        device_name: "Rustify Audio Local",
-        accent_color: { r: 96, g: 165, b: 250 },
+        device_name: isYtm ? "Rustify · YouTube Music" : "Rustify Audio Local",
+        accent_color: isYtm ? { r: 255, g: 78, b: 69 } : { r: 96, g: 165, b: 250 },
         smtc_app_name: null,
       });
       setDisplayProgressMs(prog);
       lastBaseProgressRef.current = prog;
       lastSyncEpochRef.current = Date.now();
+      if (playing) {
+        void api.reportPlaybackActivity(locTrack, true, prog, dur).catch(() => {});
+      }
       return;
     }
 
@@ -481,45 +558,55 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [bootstrapped, isVisible, soloistStatus?.running, soloistStatus?.paired, syncSoloistStatus]);
 
-  // Update dynamic CSS accent color tokens from active track cover art
+  // Apply Sonora theme preset & adaptive artwork accent color
   useEffect(() => {
-    const { r, g, b } = nowPlaying.accent_color;
     const root = document.documentElement;
-    root.style.setProperty("--accent-r", String(r));
-    root.style.setProperty("--accent-g", String(g));
-    root.style.setProperty("--accent-b", String(b));
-  }, [nowPlaying.accent_color]);
+    root.setAttribute("data-theme", settings.theme_preset || "adaptive");
+    if (settings.adaptive_theme) {
+      const { r, g, b } = nowPlaying.accent_color;
+      root.style.setProperty("--accent-r", String(r));
+      root.style.setProperty("--accent-g", String(g));
+      root.style.setProperty("--accent-b", String(b));
+    } else {
+      root.style.removeProperty("--accent-r");
+      root.style.removeProperty("--accent-g");
+      root.style.removeProperty("--accent-b");
+    }
+  }, [nowPlaying.accent_color, settings.theme_preset, settings.adaptive_theme]);
+
+  // Always keep audioEngine state changes synchronized (works for Local & YouTube Music even without Soloist)
+  useEffect(() => {
+    audioEngine.onStateChange(() => {
+      void syncNowPlaying();
+    });
+    return () => {
+      audioEngine.onStateChange(null);
+    };
+  }, [syncNowPlaying]);
 
   // Event-driven Now Playing sync (0 polling when unfocused/hidden, local, or Soloist paused)
   useEffect(() => {
     if (!soloistStatus?.running || !soloistStatus.paired) {
-      audioEngine.pause();
+      if (!localActiveTrackRef.current) {
+        audioEngine.pause();
+      }
       return;
     }
 
-    audioEngine.onStateChange(() => {
-      void syncNowPlaying();
-    });
-
     if (!isForeground) {
-      return () => {
-        audioEngine.onStateChange(null);
-      };
+      return;
     }
 
     void syncNowPlaying();
 
     // Local audio and Soloist rely on push events (0% background polling)
     if (localActiveTrack || soloistStatus.paired) {
-      return () => {
-        audioEngine.onStateChange(null);
-      };
+      return;
     }
 
     const intervalMs = nowPlaying.is_playing ? 4000 : 10000;
     const id = window.setInterval(() => void syncNowPlaying(), intervalMs);
     return () => {
-      audioEngine.onStateChange(null);
       window.clearInterval(id);
     };
   }, [
@@ -539,7 +626,7 @@ export default function App() {
     if (!nowPlaying.is_playing || !isForeground) return;
     const stepMs = needsFineLyricsSync ? 300 : 1000;
     const id = window.setInterval(() => {
-      if (nowPlaying.source === "local") {
+      if (nowPlaying.source === "local" || nowPlaying.source === "youtube") {
         setDisplayProgressMs(audioEngine.getProgressMs());
       } else {
         const elapsed = Math.max(0, Date.now() - lastSyncEpochRef.current);
@@ -558,10 +645,37 @@ export default function App() {
     needsFineLyricsSync,
   ]);
 
-  // Auto-advance local tracks on end
+  // Report scrobble/Discord progress every ~10s while playing Local or YouTube Music
+  useEffect(() => {
+    if (!localActiveTrack || !nowPlaying.is_playing) return;
+    if (nowPlaying.source !== "local" && nowPlaying.source !== "youtube") return;
+    const id = window.setInterval(() => {
+      if (audioEngine.isPlaying()) {
+        const prog = audioEngine.getProgressMs();
+        const dur = audioEngine.getDurationMs() || localActiveTrack.duration_ms;
+        void api.reportPlaybackActivity(localActiveTrack, true, prog, dur).catch(() => {});
+      }
+    }, 10000);
+    return () => window.clearInterval(id);
+  }, [localActiveTrack, nowPlaying.is_playing, nowPlaying.source]);
+
+  // Auto-advance local and YouTube Music tracks on end
   useEffect(() => {
     audioEngine.onEnded(() => {
-      if (!localActiveTrack || localTracks.length === 0) return;
+      if (!localActiveTrack) return;
+      if (localActiveTrack.source === "youtube") {
+        const q = ytmQueueRef.current;
+        if (q.length > 1 && mediaPort > 0) {
+          const idx = q.findIndex((t) => t.id === localActiveTrack.id);
+          if (idx >= 0 && idx + 1 < q.length) {
+            const next = q[idx + 1];
+            setLocalActiveTrack(next);
+            void audioEngine.playUrl(ytmStreamUrl(mediaPort, next.id));
+          }
+        }
+        return;
+      }
+      if (localTracks.length === 0) return;
       const idx = localTracks.findIndex((t) => t.id === localActiveTrack.id);
       const next = localTracks[(idx + 1) % localTracks.length];
       if (next && next.local_path && mediaPort > 0) {
@@ -721,9 +835,18 @@ export default function App() {
 
   // Playback handlers
   const handleTogglePlay = useCallback(async () => {
-    if (nowPlaying.source === "local" && localActiveTrack) {
+    if ((nowPlaying.source === "local" || nowPlaying.source === "youtube") && localActiveTrack) {
       await audioEngine.togglePlay();
-      setNowPlaying((p) => ({ ...p, is_playing: audioEngine.isPlaying() }));
+      const playing = audioEngine.isPlaying();
+      setNowPlaying((p) => ({ ...p, is_playing: playing }));
+      void api
+        .reportPlaybackActivity(
+          localActiveTrack,
+          playing,
+          audioEngine.getProgressMs(),
+          audioEngine.getDurationMs() || localActiveTrack.duration_ms
+        )
+        .catch(() => {});
       return;
     }
     try {
@@ -741,6 +864,18 @@ export default function App() {
   }, [nowPlaying.source, nowPlaying.track, nowPlaying.is_playing, localActiveTrack, showToast]);
 
   const handleNext = useCallback(async () => {
+    if (nowPlaying.source === "youtube" && localActiveTrack && mediaPort > 0) {
+      const q = ytmQueueRef.current;
+      if (q.length > 1) {
+        const idx = q.findIndex((t) => t.id === localActiveTrack.id);
+        const next = q[(idx + 1) % q.length];
+        if (next) {
+          setLocalActiveTrack(next);
+          await audioEngine.playUrl(ytmStreamUrl(mediaPort, next.id));
+        }
+      }
+      return;
+    }
     if (nowPlaying.source === "local" && localActiveTrack && localTracks.length > 0) {
       const idx = localTracks.findIndex((t) => t.id === localActiveTrack.id);
       const next = localTracks[(idx + 1) % localTracks.length];
@@ -758,6 +893,18 @@ export default function App() {
   }, [nowPlaying.source, localActiveTrack, localTracks, mediaPort, showToast]);
 
   const handlePrev = useCallback(async () => {
+    if (nowPlaying.source === "youtube" && localActiveTrack && mediaPort > 0) {
+      const q = ytmQueueRef.current;
+      if (q.length > 1) {
+        const idx = q.findIndex((t) => t.id === localActiveTrack.id);
+        const prev = q[(idx - 1 + q.length) % q.length];
+        if (prev) {
+          setLocalActiveTrack(prev);
+          await audioEngine.playUrl(ytmStreamUrl(mediaPort, prev.id));
+        }
+      }
+      return;
+    }
     if (nowPlaying.source === "local" && localActiveTrack && localTracks.length > 0) {
       const idx = localTracks.findIndex((t) => t.id === localActiveTrack.id);
       const prev = localTracks[(idx - 1 + localTracks.length) % localTracks.length];
@@ -776,11 +923,11 @@ export default function App() {
 
   const handleSeek = useCallback(
     async (ms: number) => {
-      const targetMs = Math.floor(ms);
+      const targetMs = Math.max(0, Math.floor(ms));
       setDisplayProgressMs(targetMs);
       lastBaseProgressRef.current = targetMs;
       lastSyncEpochRef.current = Date.now();
-      if (nowPlaying.source === "local") {
+      if (nowPlaying.source === "local" || nowPlaying.source === "youtube") {
         audioEngine.seek(targetMs);
         return;
       }
@@ -796,7 +943,7 @@ export default function App() {
   const handleVolume = useCallback(
     async (percent: number) => {
       setNowPlaying((p) => ({ ...p, volume_percent: percent }));
-      if (nowPlaying.source === "local") {
+      if (nowPlaying.source === "local" || nowPlaying.source === "youtube") {
         setLocalVolume(percent);
         audioEngine.setVolume(percent);
         return;
@@ -865,18 +1012,60 @@ export default function App() {
     contextUri?: string,
     upcoming?: TrackInfo[]
   ) => {
+    if (track.source === "youtube" && mediaPort > 0) {
+      try {
+        await api.mediaControl("pause");
+      } catch {
+        // ignore if Spotify isn't playing
+      }
+      const nextQueue = upcoming ? [track, ...upcoming] : [track];
+      localActiveTrackRef.current = track;
+      ytmQueueRef.current = nextQueue;
+      setLocalActiveTrack(track);
+      setYtmQueue(nextQueue);
+      audioEngine.setVolume(localVolume);
+      audioEngine.setEq(settings.eq_enabled, settings.eq_bands);
+      setNowPlaying((prev) => ({
+        ...prev,
+        is_playing: true,
+        source: "youtube",
+        track,
+        progress_ms: 0,
+        duration_ms: track.duration_ms || prev.duration_ms,
+        volume_percent: localVolume,
+        device_name: "Rustify · YouTube Music",
+        accent_color: { r: 255, g: 78, b: 69 },
+      }));
+      setDisplayProgressMs(0);
+      showToast(`Cargando desde YouTube Music: ${track.title}`);
+      try {
+        await audioEngine.playUrl(ytmStreamUrl(mediaPort, track.id));
+        void api
+          .reportPlaybackActivity(track, true, 0, track.duration_ms)
+          .catch(() => {});
+      } catch (e) {
+        showToast(`No se pudo reproducir YouTube Music: ${String(e)}`);
+      }
+      return;
+    }
+
     if (track.source === "local" && track.local_path && mediaPort > 0) {
+      localActiveTrackRef.current = track;
       setLocalActiveTrack(track);
       audioEngine.setVolume(localVolume);
       audioEngine.setEq(settings.eq_enabled, settings.eq_bands);
       try {
         await audioEngine.playUrl(mediaFileUrl(mediaPort, track.local_path));
+        void api
+          .reportPlaybackActivity(track, true, 0, track.duration_ms)
+          .catch(() => {});
       } catch (e) {
         showToast(`No se pudo reproducir el archivo: ${String(e)}`);
       }
       return;
     }
 
+    localActiveTrackRef.current = null;
     audioEngine.pause();
     setLocalActiveTrack(null);
     try {
@@ -905,7 +1094,33 @@ export default function App() {
     }
   };
 
+  const handleStartRadio = useCallback(
+    async (track: TrackInfo) => {
+      try {
+        showToast(`Generando radio para ${track.title}…`);
+        const radioTracks = await api.spotifyGetRadio(
+          track.id,
+          track.artist_id,
+          track.artist
+        );
+        if (radioTracks.length === 0) {
+          showToast("No se encontraron pistas similares para la radio.");
+          return;
+        }
+        await handlePlayTrack(radioTracks[0], undefined, radioTracks.slice(1));
+      } catch (e) {
+        showToast(String(e));
+      }
+    },
+    [showToast]
+  );
+
   const handleAddToQueue = async (track: TrackInfo) => {
+    if (track.source === "youtube") {
+      setYtmQueue((prev) => [...prev, track]);
+      showToast(`Añadida a la cola de YouTube Music: ${track.title}`);
+      return;
+    }
     try {
       await api.spotifyAddToQueue(track);
       void refreshQueue();
@@ -937,13 +1152,23 @@ export default function App() {
     }
   };
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts (Sonora navigation + media controls)
+  const mutePrevVolRef = useRef(80);
   useEffect(() => {
-    if (!soloistStatus?.running || !soloistStatus.paired) return;
+    if (!hasSpotifySession(soloistStatus) && !localActiveTrack) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const typing =
-        target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA");
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT");
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setPaletteOpen((p) => !p);
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -952,17 +1177,59 @@ export default function App() {
         return;
       }
 
-      if (e.key === "Escape" && appleFullscreenRef.current) {
-        e.preventDefault();
-        void toggleAppleFullscreen(false);
-        return;
+      if (e.key === "Escape") {
+        if (coverLightbox) {
+          e.preventDefault();
+          setCoverLightbox(null);
+          return;
+        }
+        if (paletteOpen) {
+          e.preventDefault();
+          setPaletteOpen(false);
+          return;
+        }
+        if (appleFullscreenRef.current) {
+          e.preventDefault();
+          void toggleAppleFullscreen(false);
+          return;
+        }
       }
 
       if (typing) return;
 
-      if (e.code === "Space") {
+      if (e.key === "/") {
+        e.preventDefault();
+        setZenMode(false);
+        setActiveTab("search");
+      } else if (e.altKey && e.key >= "1" && e.key <= "6") {
+        e.preventDefault();
+        setZenMode(false);
+        const tabs: NavTab[] = ["home", "now", "search", "youtube", "library", "history"];
+        setActiveTab(tabs[Number(e.key) - 1] ?? "home");
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "ArrowRight") {
+        e.preventDefault();
+        void handleNext();
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "ArrowLeft") {
+        e.preventDefault();
+        void handlePrev();
+      } else if (e.shiftKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        void handleSeek(Math.min(nowPlayingRef.current.duration_ms || 9999999, displayProgressMs + 10000));
+      } else if (e.shiftKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        void handleSeek(Math.max(0, displayProgressMs - 10000));
+      } else if (e.code === "Space") {
         e.preventDefault();
         void handleTogglePlay();
+      } else if (e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        const curVol = nowPlayingRef.current.volume_percent;
+        if (curVol > 0) {
+          mutePrevVolRef.current = curVol;
+          void handleVolume(0);
+        } else {
+          void handleVolume(mutePrevVolRef.current || 80);
+        }
       } else if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         void toggleAppleFullscreen();
@@ -985,7 +1252,18 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleTogglePlay, refreshQueue, toggleAppleFullscreen, soloistStatus?.running, soloistStatus?.paired]);
+  }, [
+    handleTogglePlay,
+    handleNext,
+    handlePrev,
+    handleSeek,
+    handleVolume,
+    displayProgressMs,
+    refreshQueue,
+    toggleAppleFullscreen,
+    soloistStatus,
+    localActiveTrack,
+  ]);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -1176,6 +1454,7 @@ export default function App() {
             }
             onToggleZen={onTitleToggleZen}
             onOpenSearch={onOpenSearchTab}
+            onOpenCommandPalette={() => setPaletteOpen(true)}
             onOpenWallpaper={onOpenWallpaperTab}
             onOpenChangelog={onOpenChangelogTab}
           />
@@ -1221,6 +1500,8 @@ export default function App() {
                   onOpenLiked={onOpenLikedShelf}
                   onOpenSearch={onOpenSearchTab}
                   onOpenSettings={onOpenSettingsTab}
+                  onOpenArtist={openArtistPage}
+                  onOpenAlbum={openAlbumPage}
                 />
               )}
 
@@ -1230,6 +1511,7 @@ export default function App() {
                   displayProgressMs={displayProgressMs}
                   lyrics={lyrics}
                   lyricsLoading={lyricsLoading}
+                  romanizationEnabled={settings.lyrics_romanization}
                   queue={queue}
                   visualizerStyle={settings.visualizer_style}
                   zenMode={zenMode}
@@ -1241,6 +1523,12 @@ export default function App() {
                   onSeek={(ms) => void handleSeek(ms)}
                   onToggleLike={() => void handleToggleLike()}
                   onPlayTrack={onPlayTrackStable}
+                  onOpenArtist={openArtistPage}
+                  onOpenAlbum={openAlbumPage}
+                  onStartRadio={(tr) => void handleStartRadio(tr)}
+                  onOpenCoverLightbox={(url, title, subtitle) =>
+                    setCoverLightbox({ url, title, subtitle })
+                  }
                   onOpenSearch={onOpenSearchTab}
                   onOpenLibrary={onOpenLibraryRoot}
                   onOpenSettings={onOpenSettingsTab}
@@ -1253,9 +1541,23 @@ export default function App() {
                 <SearchView
                   spotifyConnected={spotifyConnected}
                   localTracks={localTracks}
+                  externalQuery={extSearchQuery}
                   onPlayTrack={onPlayTrackStable}
                   onAddToQueue={onAddToQueueStable}
                   onOpenSettings={onOpenSettingsTab}
+                  onOpenArtist={openArtistPage}
+                  onOpenAlbum={openAlbumPage}
+                />
+              )}
+
+              {activeTab === "youtube" && (
+                <YouTubeMusicView
+                  activeTrackId={nowPlaying.track?.id ?? null}
+                  externalQuery={extSearchQuery}
+                  onPlayTrack={onPlayTrackStable}
+                  onAddToQueue={onAddToQueueStable}
+                  onOpenArtist={openArtistPage}
+                  onOpenAlbum={openAlbumPage}
                 />
               )}
 
@@ -1274,6 +1576,46 @@ export default function App() {
                   onAddLocalFolder={onAddLocalFolderStable}
                   onRescanLocal={onRescanLocalStable}
                   onOpenSettings={onOpenSettingsTab}
+                  onOpenArtist={openArtistPage}
+                  onOpenAlbum={openAlbumPage}
+                />
+              )}
+
+              {activeTab === "history" && (
+                <HistoryView
+                  spotifyConnected={spotifyConnected}
+                  activeTrackId={nowPlaying.track?.id ?? null}
+                  onPlayTrack={onPlayTrackStable}
+                  onOpenAlbum={openAlbumPage}
+                  onOpenArtist={openArtistPage}
+                />
+              )}
+
+              {activeTab === "artist" && selectedArtist && (
+                <ArtistView
+                  artistId={selectedArtist.id}
+                  source={selectedArtist.source}
+                  activeTrackId={nowPlaying.track?.id ?? null}
+                  onBack={() => setActiveTab(prevTab)}
+                  onPlayTrack={onPlayTrackStable}
+                  onAddToQueue={onAddToQueueStable}
+                  onOpenAlbum={openAlbumPage}
+                  onStartRadio={(tr) => void handleStartRadio(tr)}
+                />
+              )}
+
+              {activeTab === "album" && selectedAlbum && (
+                <AlbumView
+                  albumId={selectedAlbum.id}
+                  source={selectedAlbum.source}
+                  activeTrackId={nowPlaying.track?.id ?? null}
+                  onBack={() => setActiveTab(prevTab)}
+                  onPlayTrack={onPlayTrackStable}
+                  onAddToQueue={onAddToQueueStable}
+                  onOpenArtist={openArtistPage}
+                  onOpenCoverLightbox={(url, title, subtitle) =>
+                    setCoverLightbox({ url, title, subtitle })
+                  }
                 />
               )}
 
@@ -1283,6 +1625,12 @@ export default function App() {
                   lyrics={lyrics}
                   loading={lyricsLoading}
                   progressMs={displayProgressMs}
+                  romanizationEnabled={settings.lyrics_romanization}
+                  onToggleRomanization={() =>
+                    updateSettingsPatch({
+                      lyrics_romanization: !settings.lyrics_romanization,
+                    })
+                  }
                   onSeek={(ms) => void handleSeek(ms)}
                 />
               )}
@@ -1324,6 +1672,7 @@ export default function App() {
 
               {activeTab === "settings" && (
                 <SettingsView
+                  settings={settings}
                   clientId={settings.spotify_client_id}
                   clientSecret={settings.spotify_client_secret}
                   redirectUri={settings.spotify_redirect_uri || redirectUri}
@@ -1333,6 +1682,8 @@ export default function App() {
                   soloistApiKey={settings.soloist_api_key}
                   soloistExePath={settings.soloist_exe_path}
                   soloistStatus={soloistStatus}
+                  onUpdateSettings={updateSettingsPatch}
+                  onShowToast={showToast}
                   onLogin={async (cid, csec, redir) => {
                     try {
                       await handleSpotifyLogin(cid, csec, redir);
@@ -1402,8 +1753,14 @@ export default function App() {
             displayProgressMs={displayProgressMs}
             lyrics={lyrics}
             lyricsLoading={lyricsLoading}
+            romanizationEnabled={settings.lyrics_romanization}
             spotifyConnected={spotifyConnected}
             onClose={() => void toggleAppleFullscreen(false)}
+            onToggleRomanization={() =>
+              updateSettingsPatch({
+                lyrics_romanization: !settings.lyrics_romanization,
+              })
+            }
             onTogglePlay={() => void handleTogglePlay()}
             onPrev={() => void handlePrev()}
             onNext={() => void handleNext()}
@@ -1423,12 +1780,74 @@ export default function App() {
 
           <QueueDrawer
             open={queueOpen}
-            queue={queue}
+            queue={
+              nowPlaying.source === "youtube" && localActiveTrack
+                ? {
+                    currently_playing: localActiveTrack,
+                    queue: ytmQueue.filter((t) => t.id !== localActiveTrack.id),
+                  }
+                : nowPlaying.source === "local" && localActiveTrack
+                  ? {
+                      currently_playing: localActiveTrack,
+                      queue: localTracks.filter((t) => t.id !== localActiveTrack.id),
+                    }
+                  : queue
+            }
             loading={queueLoading}
             spotifyConnected={spotifyConnected}
+            editableQueue={nowPlaying.source === "youtube"}
             onClose={() => setQueueOpen(false)}
             onRefresh={() => void refreshQueue()}
             onPlayTrack={(tr) => void handlePlayTrack(tr)}
+            onRemoveQueueIndex={(idx) => {
+              if (!localActiveTrack) return;
+              const upcoming = ytmQueue.filter((t) => t.id !== localActiveTrack.id);
+              const removed = upcoming[idx];
+              if (!removed) return;
+              const next = ytmQueue.filter((t) => t.id !== removed.id);
+              ytmQueueRef.current = next;
+              setYtmQueue(next);
+            }}
+          />
+
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            onSelectTab={(tab) => {
+              setZenMode(false);
+              setActiveTab(tab);
+            }}
+            onSearchQuery={(q, target) => {
+              setZenMode(false);
+              setExtSearchQuery(q);
+              setActiveTab(target);
+            }}
+            onTogglePlay={() => void handleTogglePlay()}
+            onNext={() => void handleNext()}
+            onPrev={() => void handlePrev()}
+            onToggleFullscreen={() => void toggleAppleFullscreen()}
+            onToggleZen={() => {
+              setZenMode((z) => !z);
+              setActiveTab("now");
+            }}
+            onToggleRomanization={() =>
+              updateSettingsPatch({ lyrics_romanization: !settings.lyrics_romanization })
+            }
+            onToggleDiscordRpc={() =>
+              updateSettingsPatch({ discord_rpc_enabled: !settings.discord_rpc_enabled })
+            }
+            onSelectTheme={(preset) => {
+              updateSettingsPatch({ theme_preset: preset });
+              showToast(`Tema cambiado a: ${preset}`);
+            }}
+          />
+
+          <CoverLightbox
+            open={Boolean(coverLightbox)}
+            imageUrl={coverLightbox?.url ?? null}
+            title={coverLightbox?.title ?? ""}
+            subtitle={coverLightbox?.subtitle ?? ""}
+            onClose={() => setCoverLightbox(null)}
           />
 
           <DevicesModal

@@ -7,6 +7,8 @@ interface Props {
   lyrics: LyricsResponse | null;
   loading: boolean;
   progressMs: number;
+  romanizationEnabled: boolean;
+  onToggleRomanization: () => void;
   onSeek: (ms: number) => void;
 }
 
@@ -15,6 +17,8 @@ export const LyricsView: React.FC<Props> = ({
   lyrics,
   loading,
   progressMs,
+  romanizationEnabled,
+  onToggleRomanization,
   onSeek,
 }) => {
   const activeRef = useRef<HTMLDivElement | null>(null);
@@ -62,11 +66,21 @@ export const LyricsView: React.FC<Props> = ({
       <div className="view-header">
         <div>
           <div className="view-eyebrow">
-            {lyrics?.synced ? "Sincronizada · LRCLIB" : "Letra · LRCLIB"}
+            {lyrics?.synced
+              ? `Sincronizada${lyrics.word_synced ? " (Palabra a palabra)" : ""} · ${lyrics.source || "LRCLIB"}`
+              : `Letra · ${lyrics?.source || "LRCLIB"}`}
           </div>
           <h2 className="view-title">{track.title}</h2>
           <p className="view-subtitle">{track.artist}</p>
         </div>
+        <button
+          type="button"
+          className={`glass-btn ${romanizationEnabled ? "primary" : ""}`}
+          onClick={onToggleRomanization}
+          title="Mostrar/ocultar romanización (japonés, coreano, cirílico)"
+        >
+          Aa / ローマ字
+        </button>
       </div>
 
       {loading && (
@@ -95,7 +109,25 @@ export const LyricsView: React.FC<Props> = ({
                 onClick={() => onSeek(line.time_ms)}
                 title="Clic para saltar a esta línea"
               >
-                {line.text || "♪"}
+                <div>
+                  {lyrics.word_synced && line.words && line.words.length > 0 ? (
+                    line.words.map((w, wi) => (
+                      <span
+                        key={`${w.start_ms}-${wi}`}
+                        className={`lyric-word ${
+                          isCurrent && progressMs + 120 >= w.start_ms ? "sung" : ""
+                        }`}
+                      >
+                        {w.text}
+                      </span>
+                    ))
+                  ) : (
+                    line.text || "♪"
+                  )}
+                </div>
+                {romanizationEnabled && line.romanized && (
+                  <div className="lyric-romanized">{line.romanized}</div>
+                )}
               </div>
             );
           })}

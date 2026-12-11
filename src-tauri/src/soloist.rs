@@ -23,6 +23,7 @@ use tokio_tungstenite::{
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 pub const SOLOIST_DEVICE_NAME: &str = "Rustify Soloist";
+const SOLOIST_CACHE_SIZE_MB: &str = "100";
 const SOLOIST_WIN_CDN_URL: &str =
     "https://soloist-builds.spotifycdn.com/soloist_release_windows_x86_64.zip";
 
@@ -443,6 +444,20 @@ pub fn parse_soloist_item(entity: &Value) -> Option<TrackInfo> {
             .to_string()
     };
 
+    let artist_id = entity
+        .pointer("/decorations/creators/0/entity/uri")
+        .and_then(|v| v.as_str())
+        .and_then(|u| u.rsplit(':').next())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let album_id = entity
+        .pointer("/decorations/parent/entity/uri")
+        .and_then(|v| v.as_str())
+        .and_then(|u| u.rsplit(':').next())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
     Some(TrackInfo {
         id,
         uri,
@@ -454,6 +469,8 @@ pub fn parse_soloist_item(entity: &Value) -> Option<TrackInfo> {
         source: "spotify_api".to_string(),
         local_path: None,
         explicit,
+        artist_id,
+        album_id,
     })
 }
 
@@ -765,7 +782,7 @@ impl SoloistManager {
             "--ws",
             "127.0.0.1:0",
             "--cache-size",
-            "32",
+            SOLOIST_CACHE_SIZE_MB,
         ])
         .arg("--data-dir")
         .arg(&d_dir)
@@ -1310,5 +1327,17 @@ mod tests {
             .expect("RPC should succeed");
         assert_eq!(resp["command"], "play");
         server.await.unwrap();
+    }
+
+    #[test]
+    fn soloist_cache_size_meets_minimum_constraint() {
+        let size: u32 = SOLOIST_CACHE_SIZE_MB
+            .parse()
+            .expect("SOLOIST_CACHE_SIZE_MB must be numeric");
+        assert!(
+            size == 0 || size >= 100,
+            "Soloist requires --cache-size to be 0 or >= 100, got {}",
+            size
+        );
     }
 }

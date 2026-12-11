@@ -1,12 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AlbumPage,
+  AlbumSummary,
   AppSettings,
+  ArtistPage,
   BootstrapInfo,
   ConnectDevice,
+  EqProfile,
+  HistoryEntry,
   LyricsResponse,
   NowPlayingState,
   PlaylistSummary,
   QueueState,
+  ScrobbleStatus,
   SearchResults,
   SoloistStatus,
   TrackInfo,
@@ -14,6 +20,8 @@ import type {
   UpdateStatusInfo,
   WallpaperEngineStatus,
   WallpaperItem,
+  YtmHomeSection,
+  YtmSearchResults,
 } from "./types";
 
 export const isTauriRuntime = (): boolean =>
@@ -124,7 +132,7 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>, fallba
 export const api = {
   getBootstrapInfo: () =>
     safeInvoke<BootstrapInfo>("get_bootstrap_info", undefined, () => ({
-      current_version: "1.1.0",
+      current_version: "1.2.0",
       media_server_port: 0,
       settings: {
         wallpaper: {
@@ -151,6 +159,21 @@ export const api = {
         eq_bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         visualizer_style: "bars",
         sidebar_collapsed: false,
+        theme_preset: "adaptive",
+        adaptive_theme: true,
+        lyrics_romanization: true,
+        open_at_login: false,
+        discord_rpc_enabled: false,
+        discord_client_id: "1336795384136278046",
+        discord_show_album: true,
+        discord_small_badge: "source",
+        lastfm_api_key: "",
+        lastfm_api_secret: "",
+        lastfm_session_key: "",
+        lastfm_username: "",
+        listenbrainz_token: "",
+        maloja_url: "",
+        maloja_api_key: "",
       },
       spotify_connected: previewConnected,
       spotify_user: previewConnected ? "jhsl337_" : null,
@@ -278,11 +301,11 @@ export const api = {
       "get_changelog_and_updates",
       { online },
       () => ({
-        current_version: "1.1.0",
-        latest_version: "1.1.0",
+        current_version: "1.2.0",
+        latest_version: "1.2.0",
         update_available: false,
-        release_title: "Rustify v1.1.0",
-        release_notes: "Inicio de sesión unificado, actualizador integrado y optimización de recursos.",
+        release_title: "Rustify v1.2.0",
+        release_notes: "YouTube Music, funciones de Sonora en Rust y corrección de Soloist.",
         published_at: null,
         html_url: "https://github.com/mxto1447/rustify/releases",
         asset_name: "rustify.exe",
@@ -446,7 +469,68 @@ export const api = {
     ),
   scanLocalMusic: () => safeInvoke<TrackInfo[]>("scan_local_music", undefined, () => []),
   openSpotifyDesktop: () => safeInvoke<void>("open_spotify_desktop"),
+  spotifyGetArtistPage: (artistId: string) =>
+    safeInvoke<ArtistPage>("spotify_get_artist_page", { artistId }),
+  spotifyGetAlbumPage: (albumId: string) =>
+    safeInvoke<AlbumPage>("spotify_get_album_page", { albumId }),
+  spotifyGetNewReleases: () =>
+    safeInvoke<AlbumSummary[]>("spotify_get_new_releases", undefined, () => []),
+  spotifyGetRadio: (seedTrackId: string, artistId: string | null | undefined, artistName: string) =>
+    safeInvoke<TrackInfo[]>(
+      "spotify_get_radio",
+      { seedTrackId, artistId: artistId ?? null, artistName },
+      () => []
+    ),
+  ytmSearch: (query: string) =>
+    safeInvoke<YtmSearchResults>("ytm_search", { query }, () => ({
+      tracks: [],
+      artists: [],
+      albums: [],
+    })),
+  ytmGetHome: () => safeInvoke<YtmHomeSection[]>("ytm_get_home", undefined, () => []),
+  ytmGetArtistPage: (browseId: string) =>
+    safeInvoke<ArtistPage>("ytm_get_artist_page", { browseId }),
+  ytmGetAlbumPage: (browseId: string) =>
+    safeInvoke<AlbumPage>("ytm_get_album_page", { browseId }),
+  getListeningHistory: () =>
+    safeInvoke<HistoryEntry[]>("get_listening_history", undefined, () => []),
+  clearListeningHistory: () => safeInvoke<void>("clear_listening_history"),
+  reportPlaybackActivity: (
+    track: TrackInfo | null,
+    isPlaying: boolean,
+    progressMs: number,
+    durationMs: number
+  ) =>
+    safeInvoke<void>("report_playback_activity", {
+      track,
+      isPlaying,
+      progressMs,
+      durationMs,
+    }),
+  scrobbleStatus: () =>
+    safeInvoke<ScrobbleStatus>("scrobble_status", undefined, () => ({
+      lastfm_connected: false,
+      lastfm_user: null,
+      listenbrainz_configured: false,
+      maloja_configured: false,
+      last_scrobble: null,
+    })),
+  lastfmBeginAuth: (apiKey: string, apiSecret: string) =>
+    safeInvoke<[string, string]>("lastfm_begin_auth", { apiKey, apiSecret }),
+  lastfmCompleteAuth: (apiKey: string, apiSecret: string, token: string) =>
+    safeInvoke<[string, string]>("lastfm_complete_auth", { apiKey, apiSecret, token }),
+  listEqProfiles: () => safeInvoke<EqProfile[]>("list_eq_profiles", undefined, () => []),
+  saveEqProfile: (profile: EqProfile) => safeInvoke<void>("save_eq_profile", { profile }),
+  deleteEqProfile: (name: string) => safeInvoke<void>("delete_eq_profile", { name }),
+  getAutostartEnabled: () => safeInvoke<boolean>("get_autostart_enabled", undefined, () => false),
+  setAutostartEnabled: (enabled: boolean) =>
+    safeInvoke<void>("set_autostart_enabled", { enabled }),
 };
+
+export function ytmStreamUrl(port: number, videoId: string): string {
+  if (!port || !videoId) return "";
+  return `http://127.0.0.1:${port}/ytm-stream/${encodeURIComponent(videoId)}`;
+}
 
 export function mediaFileUrl(port: number, absPath: string | null | undefined): string {
   if (!port || !absPath) return "";

@@ -36,12 +36,14 @@ pub async fn start_media_server(state: MediaServerState) -> Result<u16, String> 
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_headers(Any)
+        .expose_headers(Any);
 
     let app = Router::new()
         .route("/file", get(serve_local_file))
         .route("/web-wallpaper/{id}/{*rel}", get(serve_web_wallpaper_file))
         .route("/live-wallpaper/frame", get(serve_live_frame))
+        .route("/ytm-stream/{video_id}", get(serve_ytm_stream))
         .layer(cors)
         .with_state(state);
 
@@ -111,6 +113,98 @@ async fn serve_live_frame(
 async fn serve_local_file(Query(q): Query<FileQuery>, headers: HeaderMap) -> Response {
     let path = PathBuf::from(&q.path);
     stream_file_with_range(&path, &headers).await
+}
+
+fn compute_upstream_range(client_range: Option<&str>, content_length: Option<u64>) -> Option<String> {
+    const WINDOW_BYTES: u64 = 1024 * 1024;
+    if let Some(raw) = client_range {
+        if let Some(spec) = raw.strip_prefix("bytes=") {
+            let parts: Vec<&str> = spec.split('-').collect();
+            if parts.len() == 2 {
+                if let Ok(start) = parts[0].trim().parse::<u64>() {
+                    if !parts[1].trim().is_empty() {
+                        return Some(raw.to_string());
+                    }
+                    if let Some(total) = content_length.filter(|&t| t > start) {
+                        let end = (start + WINDOW_BYTES - 1).min(total - 1);
+                        return Some(format!("bytes={}-{}", start, end));
+                    }
+                    return Some(raw.to_string());
+                }
+            }
+        }
+        return Some(raw.to_string());
+    }
+    if let Some(total) = content_length.filter(|&t| t > 0) {
+        let end = (WINDOW_BYTES - 1).min(total - 1);
+        return Some(format!("bytes=0-{}", end));
+    }
+    None
+}
+
+async fn serve_ytm_stream(
+    AxumPath(video_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let client_range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    for attempt in 0..2 {
+        let Ok(resolved) = crate::youtube_music::resolve_audio_stream(&video_id).await else {
+            return StatusCode::BAD_GATEWAY.into_response();
+        };
+
+        let mut req = crate::youtube_music::ytm_stream_client()
+            .get(&resolved.url)
+            .header("User-Agent", &resolved.user_agent);
+
+        if let Some(range) = compute_upstream_range(client_range.as_deref(), resolved.content_length) {
+            req = req.header(header::RANGE, range);
+        }
+
+        let Ok(upstream) = req.send().await else {
+            if attempt == 0 {
+                crate::youtube_music::invalidate_stream_cache(&video_id).await;
+                continue;
+            }
+            return StatusCode::BAD_GATEWAY.into_response();
+        };
+
+        let code = upstream.status().as_u16();
+        if (code == 403 || code == 410) && attempt == 0 {
+            crate::youtube_music::invalidate_stream_cache(&video_id).await;
+            continue;
+        }
+
+        let status = StatusCode::from_u16(code).unwrap_or(StatusCode::OK);
+        let mut builder = Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, &resolved.mime_type)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CACHE_CONTROL, "no-store");
+
+        if let Some(len) = upstream.headers().get(header::CONTENT_LENGTH) {
+            builder = builder.header(header::CONTENT_LENGTH, len);
+        }
+        if let Some(cr) = upstream.headers().get(header::CONTENT_RANGE) {
+            builder = builder.header(header::CONTENT_RANGE, cr);
+        }
+
+        let stream = futures_util::stream::unfold(upstream, |mut resp| async move {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => Some((Ok::<_, std::io::Error>(chunk), resp)),
+                _ => None,
+            }
+        });
+
+        return builder
+            .body(Body::from_stream(stream))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    StatusCode::BAD_GATEWAY.into_response()
 }
 
 async fn serve_web_wallpaper_file(

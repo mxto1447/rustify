@@ -1,16 +1,18 @@
-import React from "react";
-import { Music2, Play, RefreshCw, X } from "lucide-react";
-import { formatMs } from "../api";
-import type { QueueState, TrackInfo } from "../types";
+import React, { useEffect, useState } from "react";
+import { Clock, ListMusic, Music2, Play, RefreshCw, X } from "lucide-react";
+import { api, formatMs } from "../api";
+import type { HistoryEntry, QueueState, TrackInfo } from "../types";
 
 interface Props {
   open: boolean;
   queue: QueueState;
   loading: boolean;
   spotifyConnected: boolean;
+  editableQueue?: boolean;
   onClose: () => void;
   onRefresh: () => void;
   onPlayTrack: (track: TrackInfo) => void;
+  onRemoveQueueIndex?: (index: number) => void;
 }
 
 export const QueueDrawer: React.FC<Props> = ({
@@ -18,10 +20,21 @@ export const QueueDrawer: React.FC<Props> = ({
   queue,
   loading,
   spotifyConnected,
+  editableQueue = false,
   onClose,
   onRefresh,
   onPlayTrack,
+  onRemoveQueueIndex,
 }) => {
+  const [tab, setTab] = useState<"queue" | "history">("queue");
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+
+  useEffect(() => {
+    if (open && tab === "history") {
+      void api.getListeningHistory().then(setHistory).catch(() => {});
+    }
+  }, [open, tab]);
+
   if (!open) return null;
 
   return (
@@ -29,10 +42,18 @@ export const QueueDrawer: React.FC<Props> = ({
       <aside className="queue-drawer" onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <h3 style={{ fontFamily: "var(--font-display)", fontSize: 18, fontWeight: 700 }}>
-            Cola de reproducción
+            {tab === "queue" ? "Cola de reproducción" : "Reproducidas recientemente"}
           </h3>
           <div style={{ display: "flex", gap: 4 }}>
-            <button type="button" className="icon-btn" onClick={onRefresh} title="Actualizar cola">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => {
+                if (tab === "queue") onRefresh();
+                else void api.getListeningHistory().then(setHistory).catch(() => {});
+              }}
+              title="Actualizar"
+            >
               <RefreshCw size={15} />
             </button>
             <button type="button" className="icon-btn" onClick={onClose} title="Cerrar">
@@ -41,82 +62,156 @@ export const QueueDrawer: React.FC<Props> = ({
           </div>
         </div>
 
-        {!spotifyConnected && (
-          <div className="glass-panel" style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
-            Conecta Spotify API en Ajustes para ver y editar tu cola en tiempo real.
-          </div>
-        )}
+        <div className="pill-tabs" style={{ marginBottom: 4 }}>
+          <button
+            type="button"
+            className={`pill-tab ${tab === "queue" ? "active" : ""}`}
+            onClick={() => setTab("queue")}
+          >
+            <ListMusic size={12} style={{ marginRight: 5, verticalAlign: -1 }} />
+            Cola ({queue.queue.length})
+          </button>
+          <button
+            type="button"
+            className={`pill-tab ${tab === "history" ? "active" : ""}`}
+            onClick={() => setTab("history")}
+          >
+            <Clock size={12} style={{ marginRight: 5, verticalAlign: -1 }} />
+            Recientes
+          </button>
+        </div>
 
-        {queue.currently_playing && (
-          <div>
-            <div className="nav-section-label" style={{ paddingLeft: 0 }}>
-              Sonando ahora
-            </div>
-            <div className="glass-panel" style={{ padding: 12, display: "flex", gap: 12, alignItems: "center" }}>
-              <div className="track-art">
-                {queue.currently_playing.cover_url ? (
-                  <img src={queue.currently_playing.cover_url} alt="" />
-                ) : (
-                  <Music2 size={16} color="var(--ink-muted)" />
-                )}
+        {tab === "queue" ? (
+          <>
+            {!spotifyConnected && !editableQueue && (
+              <div className="glass-panel" style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
+                Conecta Spotify API en Ajustes o reproduce YouTube Music para gestionar la cola.
               </div>
-              <div className="track-main">
-                <div className="track-name" style={{ color: "var(--accent)" }}>
-                  {queue.currently_playing.title}
+            )}
+
+            {queue.currently_playing && (
+              <div>
+                <div className="nav-section-label" style={{ paddingLeft: 0 }}>
+                  Sonando ahora
                 </div>
-                <div className="track-sub">{queue.currently_playing.artist}</div>
+                <div className="glass-panel" style={{ padding: 12, display: "flex", gap: 12, alignItems: "center" }}>
+                  <div className="track-art">
+                    {queue.currently_playing.cover_url ? (
+                      <img src={queue.currently_playing.cover_url} alt="" />
+                    ) : (
+                      <Music2 size={16} color="var(--ink-muted)" />
+                    )}
+                  </div>
+                  <div className="track-main">
+                    <div className="track-name" style={{ color: "var(--accent)" }} title={queue.currently_playing.title}>
+                      {queue.currently_playing.title}
+                    </div>
+                    <div className="track-sub" title={queue.currently_playing.artist}>
+                      {queue.currently_playing.artist}
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-        )}
+            )}
 
-        <div>
-          <div className="nav-section-label" style={{ paddingLeft: 0 }}>
-            A continuación ({queue.queue.length})
-          </div>
-          {loading ? (
-            <div style={{ fontSize: 13, color: "var(--ink-secondary)", padding: 10 }}>
-              Cargando cola...
+            <div>
+              <div className="nav-section-label" style={{ paddingLeft: 0 }}>
+                A continuación ({queue.queue.length})
+              </div>
+              {loading ? (
+                <div style={{ fontSize: 13, color: "var(--ink-secondary)", padding: 10 }}>
+                  Cargando cola...
+                </div>
+              ) : queue.queue.length === 0 ? (
+                <div style={{ fontSize: 13, color: "var(--ink-secondary)", padding: 10 }}>
+                  No hay pistas en cola.
+                </div>
+              ) : (
+                <div className="track-list">
+                  {queue.queue.map((tr, idx) => (
+                    <div
+                      key={`${tr.id}-${idx}`}
+                      className="track-row"
+                      style={{ gridTemplateColumns: editableQueue ? "40px 1fr auto auto auto" : "40px 1fr auto auto" }}
+                    >
+                      <div className="track-art" style={{ width: 38, height: 38 }}>
+                        {tr.cover_url ? (
+                          <img src={tr.cover_url} alt="" />
+                        ) : (
+                          <Music2 size={15} color="var(--ink-muted)" />
+                        )}
+                      </div>
+                      <div className="track-main">
+                        <div className="track-name" style={{ fontSize: 13 }} title={tr.title}>
+                          {tr.title}
+                        </div>
+                        <div className="track-sub" title={tr.artist}>{tr.artist}</div>
+                      </div>
+                      <div className="track-dur">{formatMs(tr.duration_ms)}</div>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => onPlayTrack(tr)}
+                        title="Reproducir ahora"
+                      >
+                        <Play size={13} fill="currentColor" />
+                      </button>
+                      {editableQueue && onRemoveQueueIndex && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => onRemoveQueueIndex(idx)}
+                          title="Quitar de la cola"
+                        >
+                          <X size={13} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          ) : queue.queue.length === 0 ? (
-            <div style={{ fontSize: 13, color: "var(--ink-secondary)", padding: 10 }}>
-              No hay pistas en cola.
-            </div>
-          ) : (
-            <div className="track-list">
-              {queue.queue.map((tr, idx) => (
+          </>
+        ) : (
+          <div className="track-list">
+            {history.length === 0 ? (
+              <div style={{ fontSize: 13, color: "var(--ink-secondary)", padding: 10 }}>
+                Aún no hay pistas en el historial.
+              </div>
+            ) : (
+              history.slice(0, 40).map((entry, idx) => (
                 <div
-                  key={`${tr.id}-${idx}`}
+                  key={`${entry.track.id}-${entry.played_at_epoch}-${idx}`}
                   className="track-row"
                   style={{ gridTemplateColumns: "40px 1fr auto auto" }}
                 >
                   <div className="track-art" style={{ width: 38, height: 38 }}>
-                    {tr.cover_url ? (
-                      <img src={tr.cover_url} alt="" />
+                    {entry.track.cover_url ? (
+                      <img src={entry.track.cover_url} alt="" />
                     ) : (
                       <Music2 size={15} color="var(--ink-muted)" />
                     )}
                   </div>
                   <div className="track-main">
-                    <div className="track-name" style={{ fontSize: 13 }}>
-                      {tr.title}
+                    <div className="track-name" style={{ fontSize: 13 }} title={entry.track.title}>
+                      {entry.track.title}
                     </div>
-                    <div className="track-sub">{tr.artist}</div>
+                    <div className="track-sub" title={entry.track.artist}>{entry.track.artist}</div>
                   </div>
-                  <div className="track-dur">{formatMs(tr.duration_ms)}</div>
+                  <div className="track-dur">{formatMs(entry.track.duration_ms)}</div>
                   <button
                     type="button"
                     className="icon-btn"
-                    onClick={() => onPlayTrack(tr)}
-                    title="Reproducir ahora"
+                    onClick={() => onPlayTrack(entry.track)}
+                    title="Volver a reproducir"
                   >
                     <Play size={13} fill="currentColor" />
                   </button>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
+              ))
+            )}
+          </div>
+        )}
       </aside>
     </div>
   );

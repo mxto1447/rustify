@@ -1,5 +1,34 @@
 # Cambios
 
+## [1.2.0]
+
+Gran actualización inspirada en Sonora con motor nativo en Rust, reproductor integrado de
+YouTube Music, corrección crítica de Soloist (Issue #6) y herramientas avanzadas de escucha.
+
+### Novedades y correcciones
+
+- **Corrección de Issue #6 (Soloist):** corregido el parámetro `--cache-size` de `"32"` a `"100"`
+  (mínimo oficial soportado por Soloist) para eliminar el error de arranque en Windows 10/11.
+- **Reproductor de YouTube Music integrado en Rust:** busca canciones, artistas y álbumes en
+  YouTube Music, explora las secciones de portada y reproduce audio en streaming a través del
+  proxy Rust `/ytm-stream/{video_id}` con soporte `Range`, Web Audio EQ de 10 bandas,
+  preamplificador y control de velocidad (`0.75x`–`1.5x`).
+- **Letras multi-fuente palabra por palabra y romanización nativa:** cascada automática entre
+  **LRCLIB → NetEase (`yrc` / `lrc`) → Kugou** con resaltado tipo karaoke y transliteración en
+  Rust puro para japonés (Hiragana/Katakana), coreano (Hangul) y cirílico.
+- **Discord Rich Presence nativo:** cliente IPC por named pipes de Windows en Rust con detección
+  de cambios (0 % CPU en reposo), portada, álbum e insignia configurable.
+- **Scrobbling e Historial unificado:** soporte integrado para **Last.fm**, **ListenBrainz** y
+  **Maloja**, junto con historial persistente de hasta 500 pistas y filtros por fuente.
+- **Páginas de Artista, Álbum, Radio y Lanzamientos:** navegación directa desde cualquier pista,
+  cabeceras con carátula difuminada, radio automática y novedades de Spotify.
+- **Paleta de comandos (`Ctrl+P`), Lightbox de carátula y Cola interactiva:** acceso rápido a
+  vistas, temas (`Adaptativo`, `Medianoche`, `OLED`, `Nord`, `Rosa`, `Esmeralda`), copia de URL de
+  carátula, eliminación de pistas en cola y pestaña de recientes.
+- **Perfiles de EQ en disco, inicio con Windows y atajos ampliados:** guarda perfiles en
+  `equalizer/*.json`, activa el inicio automático en Windows y controla la app con `Ctrl+P`,
+  `Ctrl+→/←`, `Shift+→/←`, `M`, `/` y `Alt+1..6`.
+
 ## [1.1.0]
 
 Inicio de sesión unificado, actualizaciones automáticas en la aplicación, historial

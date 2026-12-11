@@ -32,6 +32,16 @@ pub fn lyrics_cache_dir() -> PathBuf {
     dir
 }
 
+pub fn eq_profiles_dir() -> PathBuf {
+    let dir = app_data_dir().join("equalizer");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn history_path() -> PathBuf {
+    app_data_dir().join("history.json")
+}
+
 pub fn load_settings() -> AppSettings {
     let path = settings_path();
     if let Ok(raw) = fs::read_to_string(&path) {

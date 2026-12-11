@@ -89,15 +89,18 @@ const PlayerDockInner: React.FC<Props> = ({
     }
   };
 
-  const deviceShortLabel = soloistStatus?.paired
-    ? soloistStatus.stream_quality?.includes("FLAC")
-      ? "Soloist FLAC"
-      : "Soloist"
-    : builtinReady
-      ? "Rust 320k"
-      : nowPlaying.source === "local"
-        ? "Local"
-        : null;
+  const deviceShortLabel =
+    nowPlaying.source === "youtube"
+      ? "YT Music"
+      : soloistStatus?.paired
+        ? soloistStatus.stream_quality?.includes("FLAC")
+          ? "Soloist FLAC"
+          : "Soloist"
+        : builtinReady
+          ? "Rust 320k"
+          : nowPlaying.source === "local"
+            ? "Local"
+            : null;
 
   return (
     <footer className="player-bar">

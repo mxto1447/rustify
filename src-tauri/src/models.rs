@@ -129,10 +129,56 @@ pub struct AppSettings {
     pub eq_bands: Vec<f32>,
     pub visualizer_style: String, // "bars" | "wave" | "halo" | "off"
     pub sidebar_collapsed: bool,
+    #[serde(default = "default_theme_preset")]
+    pub theme_preset: String, // "adaptive" | "midnight" | "oled" | "nord" | "rose" | "emerald"
+    #[serde(default = "default_true")]
+    pub adaptive_theme: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_romanization: bool,
+    #[serde(default)]
+    pub open_at_login: bool,
+    #[serde(default)]
+    pub discord_rpc_enabled: bool,
+    #[serde(default = "default_discord_client_id")]
+    pub discord_client_id: String,
+    #[serde(default = "default_true")]
+    pub discord_show_album: bool,
+    #[serde(default = "default_discord_small_badge")]
+    pub discord_small_badge: String, // "source" | "rustify" | "none"
+    #[serde(default)]
+    pub lastfm_api_key: String,
+    #[serde(default)]
+    pub lastfm_api_secret: String,
+    #[serde(default)]
+    pub lastfm_session_key: String,
+    #[serde(default)]
+    pub lastfm_username: String,
+    #[serde(default)]
+    pub listenbrainz_token: String,
+    #[serde(default)]
+    pub maloja_url: String,
+    #[serde(default)]
+    pub maloja_api_key: String,
 }
 
 fn default_redirect_uri() -> String {
     crate::spotify_api::OAUTH_REDIRECT_URI.to_string()
+}
+
+fn default_theme_preset() -> String {
+    "adaptive".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_discord_client_id() -> String {
+    "1336795384136278046".to_string()
+}
+
+fn default_discord_small_badge() -> String {
+    "source".to_string()
 }
 
 impl Default for AppSettings {
@@ -157,6 +203,21 @@ impl Default for AppSettings {
             eq_bands: vec![0.0; 10],
             visualizer_style: "bars".to_string(),
             sidebar_collapsed: false,
+            theme_preset: default_theme_preset(),
+            adaptive_theme: true,
+            lyrics_romanization: true,
+            open_at_login: false,
+            discord_rpc_enabled: false,
+            discord_client_id: default_discord_client_id(),
+            discord_show_album: true,
+            discord_small_badge: default_discord_small_badge(),
+            lastfm_api_key: String::new(),
+            lastfm_api_secret: String::new(),
+            lastfm_session_key: String::new(),
+            lastfm_username: String::new(),
+            listenbrainz_token: String::new(),
+            maloja_url: String::new(),
+            maloja_api_key: String::new(),
         }
     }
 }
@@ -187,9 +248,13 @@ pub struct TrackInfo {
     pub album: String,
     pub duration_ms: u64,
     pub cover_url: Option<String>,
-    pub source: String, // "spotify_api" | "smtc" | "local" | "demo"
+    pub source: String, // "spotify_api" | "smtc" | "local" | "youtube" | "demo"
     pub local_path: Option<String>,
     pub explicit: bool,
+    #[serde(default)]
+    pub artist_id: Option<String>,
+    #[serde(default)]
+    pub album_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -261,9 +326,22 @@ pub struct QueueState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LyricWord {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LyricLine {
     pub time_ms: u64,
     pub text: String,
+    #[serde(default)]
+    pub end_ms: Option<u64>,
+    #[serde(default)]
+    pub words: Vec<LyricWord>,
+    #[serde(default)]
+    pub romanized: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -271,6 +349,8 @@ pub struct LyricsResponse {
     pub track_name: String,
     pub artist_name: String,
     pub synced: bool,
+    #[serde(default)]
+    pub word_synced: bool,
     pub instrumental: bool,
     pub lines: Vec<LyricLine>,
     pub plain_lyrics: Option<String>,
@@ -330,4 +410,84 @@ pub struct UpdateProgressEvent {
     pub stage: String,
     pub percent: u8,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumSummary {
+    pub id: String,
+    pub uri: String,
+    pub name: String,
+    pub artist: String,
+    #[serde(default)]
+    pub artist_id: Option<String>,
+    pub cover_url: Option<String>,
+    pub release_date: Option<String>,
+    pub album_type: String,
+    pub total_tracks: u32,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtistSummary {
+    pub id: String,
+    pub uri: String,
+    pub name: String,
+    pub image_url: Option<String>,
+    pub followers: Option<u64>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtistPage {
+    pub artist: ArtistSummary,
+    pub top_tracks: Vec<TrackInfo>,
+    pub albums: Vec<AlbumSummary>,
+    pub singles: Vec<AlbumSummary>,
+    pub related_artists: Vec<ArtistSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumPage {
+    pub album: AlbumSummary,
+    pub label: Option<String>,
+    #[serde(default)]
+    pub copyrights: Vec<String>,
+    pub tracks: Vec<TrackInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub track: TrackInfo,
+    pub played_at_epoch: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EqProfile {
+    pub name: String,
+    pub bands: Vec<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YtmHomeSection {
+    pub title: String,
+    pub tracks: Vec<TrackInfo>,
+    pub albums: Vec<AlbumSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YtmSearchResults {
+    pub tracks: Vec<TrackInfo>,
+    pub artists: Vec<ArtistSummary>,
+    pub albums: Vec<AlbumSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScrobbleStatus {
+    pub lastfm_connected: bool,
+    pub lastfm_user: Option<String>,
+    pub listenbrainz_configured: bool,
+    pub maloja_configured: bool,
+    pub last_scrobble: Option<String>,
 }

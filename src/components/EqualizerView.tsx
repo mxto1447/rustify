@@ -1,6 +1,8 @@
-import React from "react";
-import { RotateCcw, Sliders } from "lucide-react";
-import { EQ_FREQUENCIES, EQ_PRESETS } from "../audioEngine";
+import React, { useEffect, useState } from "react";
+import { RotateCcw, Save, Sliders, X } from "lucide-react";
+import { api } from "../api";
+import { audioEngine, EQ_FREQUENCIES, EQ_PRESETS } from "../audioEngine";
+import type { EqProfile } from "../types";
 
 interface Props {
   eqEnabled: boolean;
@@ -23,6 +25,32 @@ const EqualizerViewInner: React.FC<Props> = ({
   onChangeEq,
   onChangeVisualizer,
 }) => {
+  const [customProfiles, setCustomProfiles] = useState<EqProfile[]>([]);
+  const [profileName, setProfileName] = useState("");
+  const [playbackRate, setPlaybackRate] = useState(() => audioEngine.getPlaybackRate());
+  const [preampDb, setPreampDb] = useState(() => audioEngine.getPreampDb());
+
+  useEffect(() => {
+    void api.listEqProfiles().then(setCustomProfiles).catch(() => {});
+  }, []);
+
+  const handleSaveProfile = async () => {
+    const clean = profileName.trim();
+    if (!clean) return;
+    const profile: EqProfile = { name: clean, bands: [...eqBands] };
+    await api.saveEqProfile(profile);
+    setProfileName("");
+    const updated = await api.listEqProfiles().catch(() => []);
+    setCustomProfiles(updated);
+    onChangeEq(true, clean, [...eqBands]);
+  };
+
+  const handleDeleteProfile = async (name: string) => {
+    await api.deleteEqProfile(name);
+    const updated = await api.listEqProfiles().catch(() => []);
+    setCustomProfiles(updated);
+  };
+
   const applyPreset = (name: string) => {
     const presetBands = EQ_PRESETS[name];
     if (presetBands) {
@@ -67,8 +95,8 @@ const EqualizerViewInner: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Presets */}
-      <div className="pill-tabs">
+      {/* Presets + Disk-Persisted Sonora EQ Profiles */}
+      <div className="pill-tabs" style={{ flexWrap: "wrap" }}>
         {Object.keys(EQ_PRESETS).map((name) => (
           <button
             key={name}
@@ -79,6 +107,49 @@ const EqualizerViewInner: React.FC<Props> = ({
             {name}
           </button>
         ))}
+        {customProfiles.map((prof) => (
+          <span
+            key={prof.name}
+            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+          >
+            <button
+              type="button"
+              className={`pill-tab ${eqPreset === prof.name ? "active" : ""}`}
+              onClick={() => onChangeEq(true, prof.name, [...prof.bands])}
+            >
+              {prof.name}
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title={`Eliminar perfil ${prof.name}`}
+              onClick={() => void handleDeleteProfile(prof.name)}
+              style={{ width: 22, height: 22 }}
+            >
+              <X size={12} />
+            </button>
+          </span>
+        ))}
+      </div>
+
+      <div className="glass-panel" style={{ marginBottom: 16, display: "flex", gap: 8, alignItems: "center" }}>
+        <input
+          type="text"
+          className="text-input"
+          value={profileName}
+          onChange={(e) => setProfileName(e.target.value)}
+          placeholder="Nombre de perfil personalizado (guardado en disco)..."
+          style={{ flex: 1 }}
+        />
+        <button
+          type="button"
+          className="glass-btn primary"
+          disabled={!profileName.trim()}
+          onClick={() => void handleSaveProfile()}
+        >
+          <Save size={14} />
+          Guardar perfil
+        </button>
       </div>
 
       {/* 10-band sliders */}
@@ -106,6 +177,69 @@ const EqualizerViewInner: React.FC<Props> = ({
               </div>
             );
           })}
+        </div>
+      </div>
+
+      {/* Playback Speed & Preamp Gain (Sonora audio controls for Local & YouTube Music) */}
+      <div className="glass-panel" style={{ marginBottom: 22 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 10 }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 15 }}>Velocidad y Normalización</div>
+            <div style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
+              Ajusta la velocidad de reproducción y ganancia previa para pistas locales y YouTube Music.
+            </div>
+          </div>
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: 12.5, color: "var(--accent)" }}>
+            {playbackRate.toFixed(2)}x · {preampDb > 0 ? `+${preampDb.toFixed(1)}` : preampDb.toFixed(1)} dB
+          </span>
+        </div>
+
+        <div className="pill-tabs" style={{ marginBottom: 14 }}>
+          {[0.75, 0.9, 1.0, 1.1, 1.25, 1.5].map((rate) => (
+            <button
+              key={rate}
+              type="button"
+              className={`pill-tab ${Math.abs(playbackRate - rate) < 0.01 ? "active" : ""}`}
+              onClick={() => {
+                setPlaybackRate(rate);
+                audioEngine.setPlaybackRate(rate);
+              }}
+            >
+              {rate}x
+            </button>
+          ))}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <span style={{ fontSize: 12.5, color: "var(--ink-secondary)", minWidth: 96 }}>
+            Preamplificador
+          </span>
+          <input
+            type="range"
+            className="range-slider"
+            min={-12}
+            max={6}
+            step={0.5}
+            value={preampDb}
+            onChange={(e) => {
+              const db = Number(e.target.value);
+              setPreampDb(db);
+              audioEngine.setPreampDb(db);
+            }}
+            style={{ flex: 1 }}
+          />
+          <button
+            type="button"
+            className="glass-btn"
+            onClick={() => {
+              setPreampDb(0);
+              setPlaybackRate(1);
+              audioEngine.setPreampDb(0);
+              audioEngine.setPlaybackRate(1);
+            }}
+          >
+            0 dB / 1x
+          </button>
         </div>
       </div>
 

@@ -76,6 +76,21 @@ export interface AppSettings {
   eq_bands: number[];
   visualizer_style: "bars" | "wave" | "halo" | "off";
   sidebar_collapsed: boolean;
+  theme_preset: "adaptive" | "midnight" | "oled" | "nord" | "rose" | "emerald" | string;
+  adaptive_theme: boolean;
+  lyrics_romanization: boolean;
+  open_at_login: boolean;
+  discord_rpc_enabled: boolean;
+  discord_client_id: string;
+  discord_show_album: boolean;
+  discord_small_badge: "source" | "rustify" | "none" | string;
+  lastfm_api_key: string;
+  lastfm_api_secret: string;
+  lastfm_session_key: string;
+  lastfm_username: string;
+  listenbrainz_token: string;
+  maloja_url: string;
+  maloja_api_key: string;
 }
 
 export interface RgbColor {
@@ -95,6 +110,8 @@ export interface TrackInfo {
   source: string;
   local_path: string | null;
   explicit: boolean;
+  artist_id?: string | null;
+  album_id?: string | null;
 }
 
 export interface NowPlayingState {
@@ -141,15 +158,25 @@ export interface QueueState {
   queue: TrackInfo[];
 }
 
+export interface LyricWord {
+  start_ms: number;
+  end_ms: number;
+  text: string;
+}
+
 export interface LyricLine {
   time_ms: number;
   text: string;
+  end_ms?: number | null;
+  words?: LyricWord[];
+  romanized?: string | null;
 }
 
 export interface LyricsResponse {
   track_name: string;
   artist_name: string;
   synced: boolean;
+  word_synced?: boolean;
   instrumental: boolean;
   lines: LyricLine[];
   plain_lyrics: string | null;
@@ -206,11 +233,83 @@ export interface UpdateProgressEvent {
   message: string;
 }
 
+export interface AlbumSummary {
+  id: string;
+  uri: string;
+  name: string;
+  artist: string;
+  artist_id?: string | null;
+  cover_url: string | null;
+  release_date: string | null;
+  album_type: string;
+  total_tracks: number;
+  source: string;
+}
+
+export interface ArtistSummary {
+  id: string;
+  uri: string;
+  name: string;
+  image_url: string | null;
+  followers: number | null;
+  genres: string[];
+  source: string;
+}
+
+export interface ArtistPage {
+  artist: ArtistSummary;
+  top_tracks: TrackInfo[];
+  albums: AlbumSummary[];
+  singles: AlbumSummary[];
+  related_artists: ArtistSummary[];
+}
+
+export interface AlbumPage {
+  album: AlbumSummary;
+  label: string | null;
+  copyrights: string[];
+  tracks: TrackInfo[];
+}
+
+export interface HistoryEntry {
+  track: TrackInfo;
+  played_at_epoch: number;
+}
+
+export interface EqProfile {
+  name: string;
+  bands: number[];
+}
+
+export interface YtmHomeSection {
+  title: string;
+  tracks: TrackInfo[];
+  albums: AlbumSummary[];
+}
+
+export interface YtmSearchResults {
+  tracks: TrackInfo[];
+  artists: ArtistSummary[];
+  albums: AlbumSummary[];
+}
+
+export interface ScrobbleStatus {
+  lastfm_connected: boolean;
+  lastfm_user: string | null;
+  listenbrainz_configured: boolean;
+  maloja_configured: boolean;
+  last_scrobble: string | null;
+}
+
 export type NavTab =
   | "home"
   | "now"
   | "search"
+  | "youtube"
   | "library"
+  | "history"
+  | "artist"
+  | "album"
   | "lyrics"
   | "equalizer"
   | "wallpaper"

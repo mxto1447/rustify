@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  Clock,
   Disc3,
   History,
   House,
@@ -11,6 +12,7 @@ import {
   Settings,
   Sliders,
   Wallpaper,
+  Youtube,
 } from "lucide-react";
 import type { NavTab, PlaylistSummary, SoloistStatus } from "../types";
 
@@ -51,7 +53,9 @@ const SidebarInner: React.FC<Props> = ({
     { id: "home", label: "Inicio", icon: <House size={17} /> },
     { id: "now", label: "Reproduciendo", icon: <Disc3 size={17} /> },
     { id: "search", label: "Buscar", icon: <Search size={17} /> },
+    { id: "youtube", label: "YouTube Music", icon: <Youtube size={17} /> },
     { id: "library", label: "Biblioteca", icon: <Library size={17} /> },
+    { id: "history", label: "Historial", icon: <Clock size={17} /> },
   ];
 
   const studioItems: {
