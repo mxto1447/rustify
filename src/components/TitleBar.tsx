@@ -7,6 +7,7 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  PictureInPicture2,
   Search,
   Sparkles,
   Square,
@@ -23,6 +24,7 @@ interface Props {
   zenMode: boolean;
   latestUpdateVersion: string | null;
   onToggleZen: () => void;
+  onToggleMiniPlayer: () => void;
   onOpenSearch: () => void;
   onOpenCommandPalette: () => void;
   onOpenWallpaper: () => void;
@@ -36,6 +38,7 @@ const TitleBarInner: React.FC<Props> = ({
   zenMode,
   latestUpdateVersion,
   onToggleZen,
+  onToggleMiniPlayer,
   onOpenSearch,
   onOpenCommandPalette,
   onOpenWallpaper,
@@ -133,6 +136,14 @@ const TitleBarInner: React.FC<Props> = ({
           title="Paleta de comandos rápida (Ctrl P)"
         >
           <Command size={13} />
+        </button>
+        <button
+          type="button"
+          className="win-btn"
+          onClick={onToggleMiniPlayer}
+          title="Mini-Reproductor flotante (siempre visible)"
+        >
+          <PictureInPicture2 size={13} />
         </button>
         <button
           type="button"

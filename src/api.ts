@@ -259,6 +259,29 @@ export const api = {
         return ["jhsl337_", "premium"];
       }
     ),
+  spotifyRefreshSession: () =>
+    safeInvoke<[boolean, string | null, string | null]>(
+      "spotify_refresh_session",
+      undefined,
+      () => [previewConnected, previewConnected ? "jhsl337_" : null, previewConnected ? "premium" : null]
+    ),
+  spotifyLoginWithRefreshToken: (
+    clientId: string,
+    refreshToken: string,
+    clientSecret?: string
+  ) =>
+    safeInvoke<[boolean, string | null, string | null]>(
+      "spotify_login_with_refresh_token",
+      {
+        clientId,
+        refreshToken,
+        clientSecret: clientSecret ?? null,
+      },
+      () => {
+        previewConnected = true;
+        return [true, "jhsl337_", "premium"];
+      }
+    ),
   unifiedSpotifyLogin: (
     soloistApiKey: string,
     soloistExePath: string,

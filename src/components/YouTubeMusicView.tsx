@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from "react";
-import { Disc3, ListPlus, Music2, Play, Search, User, Youtube } from "lucide-react";
+import { Disc3, Heart, ListPlus, Music2, Play, Search, User, Youtube } from "lucide-react";
 import { api, formatMs } from "../api";
 import type { AlbumSummary, ArtistSummary, TrackInfo, YtmHomeSection } from "../types";
 
 interface Props {
   activeTrackId: string | null;
   externalQuery?: string;
+  favorites: TrackInfo[];
+  favoriteIds: Set<string>;
+  onToggleFavorite: (track: TrackInfo) => void;
   onPlayTrack: (track: TrackInfo, contextUri?: string, upcoming?: TrackInfo[]) => void;
   onAddToQueue: (track: TrackInfo) => void;
   onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
@@ -15,12 +18,16 @@ interface Props {
 const YouTubeMusicViewInner: React.FC<Props> = ({
   activeTrackId,
   externalQuery,
+  favorites,
+  favoriteIds,
+  onToggleFavorite,
   onPlayTrack,
   onAddToQueue,
   onOpenArtist,
   onOpenAlbum,
 }) => {
   const [query, setQuery] = useState(externalQuery || "");
+  const [ytmTab, setYtmTab] = useState<"explore" | "favorites">("explore");
   const [searching, setSearching] = useState(false);
   const [loadingHome, setLoadingHome] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -106,6 +113,26 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
           placeholder="Buscar en YouTube Music (canciones, artistas, álbumes)..."
         />
       </div>
+
+      {!showingSearch && (
+        <div className="pill-tabs" style={{ marginBottom: 16 }}>
+          <button
+            type="button"
+            className={`pill-tab ${ytmTab === "explore" ? "active" : ""}`}
+            onClick={() => setYtmTab("explore")}
+          >
+            Explorar
+          </button>
+          <button
+            type="button"
+            className={`pill-tab ${ytmTab === "favorites" ? "active" : ""}`}
+            onClick={() => setYtmTab("favorites")}
+          >
+            <Heart size={12} style={{ marginRight: 6, verticalAlign: -1 }} />
+            Favoritos ({favorites.length})
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="glass-panel" style={{ color: "#fca5a5", marginBottom: 16 }}>
@@ -209,6 +236,18 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                     <div className="track-actions">
                       <button
                         type="button"
+                        className={`icon-btn ${favoriteIds.has(tr.id) ? "active" : ""}`}
+                        title={
+                          favoriteIds.has(tr.id)
+                            ? "Quitar de Favoritos"
+                            : "Guardar en Favoritos de YouTube Music"
+                        }
+                        onClick={() => onToggleFavorite(tr)}
+                      >
+                        <Heart size={14} fill={favoriteIds.has(tr.id) ? "currentColor" : "none"} />
+                      </button>
+                      <button
+                        type="button"
                         className="icon-btn"
                         title="Reproducir"
                         onClick={() => onPlayTrack(tr, undefined, tracks.slice(idx + 1))}
@@ -259,6 +298,67 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
             </section>
           )}
         </>
+      ) : ytmTab === "favorites" ? (
+        favorites.length === 0 ? (
+          <div className="glass-panel" style={{ padding: 32, textAlign: "center" }}>
+            <Heart size={28} color="var(--ink-muted)" style={{ marginBottom: 8 }} />
+            <div style={{ color: "var(--ink-secondary)", fontSize: 13.5 }}>
+              Aún no has guardado canciones favoritas de YouTube Music. Toca el corazón en cualquier pista para añadirla aquí.
+            </div>
+          </div>
+        ) : (
+          <div className="track-list">
+            {favorites.map((tr, fIdx) => (
+              <div
+                key={tr.id}
+                className={`track-row ${activeTrackId === tr.id ? "playing" : ""}`}
+                onDoubleClick={() => onPlayTrack(tr, undefined, favorites.slice(fIdx + 1))}
+              >
+                <div className="track-idx">{fIdx + 1}</div>
+                <div className="track-art">
+                  {tr.cover_url ? (
+                    <img src={tr.cover_url} loading="lazy" alt={tr.title} />
+                  ) : (
+                    <Music2 size={16} color="var(--ink-muted)" />
+                  )}
+                </div>
+                <div className="track-main">
+                  <div className="track-name">{tr.title}</div>
+                  <div className="track-sub">{tr.artist}</div>
+                </div>
+                <div className="track-dur">
+                  {tr.duration_ms > 0 ? formatMs(tr.duration_ms) : "YTM"}
+                </div>
+                <div className="track-actions">
+                  <button
+                    type="button"
+                    className="icon-btn active"
+                    title="Quitar de Favoritos"
+                    onClick={() => onToggleFavorite(tr)}
+                  >
+                    <Heart size={14} fill="currentColor" />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Reproducir"
+                    onClick={() => onPlayTrack(tr, undefined, favorites.slice(fIdx + 1))}
+                  >
+                    <Play size={14} fill="currentColor" />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Añadir a la cola"
+                    onClick={() => onAddToQueue(tr)}
+                  >
+                    <ListPlus size={15} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )
       ) : loadingHome ? (
         <div style={{ color: "var(--ink-secondary)", fontSize: 13.5, padding: 12 }}>
           Cargando explorar de YouTube Music...
@@ -292,6 +392,18 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                       {tr.duration_ms > 0 ? formatMs(tr.duration_ms) : "YTM"}
                     </div>
                     <div className="track-actions">
+                      <button
+                        type="button"
+                        className={`icon-btn ${favoriteIds.has(tr.id) ? "active" : ""}`}
+                        title={
+                          favoriteIds.has(tr.id)
+                            ? "Quitar de Favoritos"
+                            : "Guardar en Favoritos de YouTube Music"
+                        }
+                        onClick={() => onToggleFavorite(tr)}
+                      >
+                        <Heart size={14} fill={favoriteIds.has(tr.id) ? "currentColor" : "none"} />
+                      </button>
                       <button
                         type="button"
                         className="icon-btn"

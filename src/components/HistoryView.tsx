@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { Clock, Disc3, Music2, Play, Sparkles, Trash2 } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { BarChart3, Clock, Disc3, Music2, Play, Sparkles, Trash2 } from "lucide-react";
 import { api, formatMs } from "../api";
 import type { AlbumSummary, HistoryEntry, TrackInfo } from "../types";
 
@@ -26,7 +26,7 @@ export const HistoryView: React.FC<Props> = ({
   onOpenAlbum,
   onOpenArtist,
 }) => {
-  const [tab, setTab] = useState<"history" | "releases">("history");
+  const [tab, setTab] = useState<"history" | "stats" | "releases">("history");
   const [sourceFilter, setSourceFilter] = useState<"all" | "spotify_api" | "youtube" | "local">(
     "all"
   );
@@ -44,7 +44,7 @@ export const HistoryView: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    if (tab === "history") {
+    if (tab === "history" || tab === "stats") {
       loadHistory();
     } else if (spotifyConnected) {
       setLoading(true);
@@ -55,6 +55,54 @@ export const HistoryView: React.FC<Props> = ({
         .finally(() => setLoading(false));
     }
   }, [tab, spotifyConnected]);
+
+  const stats = useMemo(() => {
+    const totalPlays = history.length;
+    const totalMs = history.reduce((acc, h) => acc + (h.track.duration_ms || 180_000), 0);
+    const totalMins = Math.round(totalMs / 60_000);
+    const hours = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+
+    const bySource = { spotify_api: 0, youtube: 0, local: 0 };
+    const artistMap = new Map<string, number>();
+    const trackMap = new Map<string, { track: TrackInfo; count: number }>();
+
+    for (const h of history) {
+      if (h.track.source === "spotify_api") bySource.spotify_api += 1;
+      else if (h.track.source === "youtube") bySource.youtube += 1;
+      else bySource.local += 1;
+
+      const artist = h.track.artist || "Desconocido";
+      artistMap.set(artist, (artistMap.get(artist) ?? 0) + 1);
+
+      const tKey = `${h.track.source}:${h.track.id}`;
+      const existing = trackMap.get(tKey);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        trackMap.set(tKey, { track: h.track, count: 1 });
+      }
+    }
+
+    const topArtists = [...artistMap.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5);
+    const topTracks = [...trackMap.values()]
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5);
+
+    const pct = (n: number) => (totalPlays > 0 ? Math.round((n / totalPlays) * 100) : 0);
+
+    return {
+      totalPlays,
+      timeLabel: hours > 0 ? `${hours}h ${mins}m` : `${mins} min`,
+      spotifyPct: pct(bySource.spotify_api),
+      ytmPct: pct(bySource.youtube),
+      localPct: pct(bySource.local),
+      topArtists,
+      topTracks,
+    };
+  }, [history]);
 
   const filtered =
     sourceFilter === "all"
@@ -67,12 +115,18 @@ export const HistoryView: React.FC<Props> = ({
         <div>
           <div className="view-eyebrow">Actividad y Descubrimiento</div>
           <h2 className="view-title">
-            {tab === "history" ? "Historial de escucha" : "Nuevos lanzamientos"}
+            {tab === "history"
+              ? "Historial de escucha"
+              : tab === "stats"
+                ? "Estadísticas de escucha"
+                : "Nuevos lanzamientos"}
           </h2>
           <p className="view-subtitle">
             {tab === "history"
               ? "Registro unificado de Spotify, YouTube Music y archivos locales guardado en disco."
-              : "Lanzamientos recientes en Spotify listos para reproducir."}
+              : tab === "stats"
+                ? "Resumen Sonora de tu actividad, tiempo escuchado y favoritos entre todas las fuentes."
+                : "Lanzamientos recientes en Spotify listos para reproducir."}
           </p>
         </div>
         {tab === "history" && history.length > 0 && (
@@ -97,6 +151,14 @@ export const HistoryView: React.FC<Props> = ({
         >
           <Clock size={13} style={{ marginRight: 6, verticalAlign: -2 }} />
           Historial ({history.length})
+        </button>
+        <button
+          type="button"
+          className={`pill-tab ${tab === "stats" ? "active" : ""}`}
+          onClick={() => setTab("stats")}
+        >
+          <BarChart3 size={13} style={{ marginRight: 6, verticalAlign: -2 }} />
+          Estadísticas
         </button>
         {spotifyConnected && (
           <button
@@ -200,6 +262,79 @@ export const HistoryView: React.FC<Props> = ({
             </div>
           )}
         </>
+      )}
+
+      {tab === "stats" && (
+        <div className="stats-dashboard">
+          <div className="stats-kpi-grid">
+            <div className="glass-panel stats-kpi-card">
+              <div className="stats-kpi-label">Reproducciones</div>
+              <div className="stats-kpi-value">{stats.totalPlays}</div>
+              <div className="stats-kpi-sub">últimas 500 pistas</div>
+            </div>
+            <div className="glass-panel stats-kpi-card">
+              <div className="stats-kpi-label">Tiempo estimado</div>
+              <div className="stats-kpi-value">{stats.timeLabel}</div>
+              <div className="stats-kpi-sub">entre todas las fuentes</div>
+            </div>
+            <div className="glass-panel stats-kpi-card">
+              <div className="stats-kpi-label">Distribución</div>
+              <div className="stats-source-pills">
+                <span>Spotify {stats.spotifyPct}%</span>
+                <span>YT Music {stats.ytmPct}%</span>
+                <span>Local {stats.localPct}%</span>
+              </div>
+              <div className="stats-source-bar">
+                <div style={{ width: `${stats.spotifyPct}%`, background: "#1db954" }} />
+                <div style={{ width: `${stats.ytmPct}%`, background: "#ff4e45" }} />
+                <div style={{ width: `${stats.localPct}%`, background: "#60a5fa" }} />
+              </div>
+            </div>
+          </div>
+
+          <div className="stats-columns">
+            <div className="glass-panel">
+              <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12 }}>Top 5 Artistas</h3>
+              {stats.topArtists.length === 0 ? (
+                <div style={{ color: "var(--ink-secondary)", fontSize: 13 }}>Sin datos todavía.</div>
+              ) : (
+                <div className="stats-rank-list">
+                  {stats.topArtists.map(([name, count], idx) => (
+                    <div key={name} className="stats-rank-row">
+                      <span className="stats-rank-num">{idx + 1}</span>
+                      <span className="stats-rank-name">{name}</span>
+                      <span className="stats-rank-count">{count} rep.</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="glass-panel">
+              <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 12 }}>Top 5 Canciones</h3>
+              {stats.topTracks.length === 0 ? (
+                <div style={{ color: "var(--ink-secondary)", fontSize: 13 }}>Sin datos todavía.</div>
+              ) : (
+                <div className="stats-rank-list">
+                  {stats.topTracks.map(({ track: tr, count }, idx) => (
+                    <button
+                      key={`${tr.source}-${tr.id}`}
+                      type="button"
+                      className="stats-rank-row clickable"
+                      onClick={() => onPlayTrack(tr)}
+                    >
+                      <span className="stats-rank-num">{idx + 1}</span>
+                      <span className="stats-rank-name">
+                        {tr.title} <small style={{ color: "var(--ink-secondary)" }}>· {tr.artist}</small>
+                      </span>
+                      <span className="stats-rank-count">{count}×</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {tab === "releases" && (

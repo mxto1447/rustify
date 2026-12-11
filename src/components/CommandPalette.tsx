@@ -8,7 +8,9 @@ import {
   Library,
   Maximize2,
   Mic2,
+  Moon,
   Palette,
+  PictureInPicture2,
   Play,
   Search,
   Settings,
@@ -38,6 +40,8 @@ interface Props {
   onPrev: () => void;
   onToggleFullscreen: () => void;
   onToggleZen: () => void;
+  onToggleMiniPlayer: () => void;
+  onSetSleepTimer: (mode: "off" | "countdown" | "end_of_track", minutes?: number) => void;
   onToggleRomanization: () => void;
   onToggleDiscordRpc: () => void;
   onSelectTheme: (preset: string) => void;
@@ -53,6 +57,8 @@ export const CommandPalette: React.FC<Props> = ({
   onPrev,
   onToggleFullscreen,
   onToggleZen,
+  onToggleMiniPlayer,
+  onSetSleepTimer,
   onToggleRomanization,
   onToggleDiscordRpc,
   onSelectTheme,
@@ -87,6 +93,11 @@ export const CommandPalette: React.FC<Props> = ({
       { id: "act-prev", label: "Pista anterior", group: "Reproducción", hint: "Ctrl ←", icon: <Play size={15} />, run: onPrev },
       { id: "act-fs", label: "Alternar Pantalla Completa", group: "Vista", hint: "F", icon: <Maximize2 size={15} />, run: onToggleFullscreen },
       { id: "act-zen", label: "Alternar Modo Zen", group: "Vista", hint: "Z", icon: <Sparkles size={15} />, run: onToggleZen },
+      { id: "act-mini", label: "Alternar Mini-Reproductor flotante", group: "Vista", icon: <PictureInPicture2 size={15} />, run: onToggleMiniPlayer },
+      { id: "slp-15", label: "Temporizador de apagado: 15 minutos", group: "Sonora", icon: <Moon size={15} />, run: () => onSetSleepTimer("countdown", 15) },
+      { id: "slp-30", label: "Temporizador de apagado: 30 minutos", group: "Sonora", icon: <Moon size={15} />, run: () => onSetSleepTimer("countdown", 30) },
+      { id: "slp-end", label: "Temporizador: Pausar al terminar pista", group: "Sonora", icon: <Moon size={15} />, run: () => onSetSleepTimer("end_of_track") },
+      { id: "slp-off", label: "Cancelar temporizador de apagado", group: "Sonora", icon: <Moon size={15} />, run: () => onSetSleepTimer("off") },
       { id: "act-rom", label: "Alternar Romanización de Letras", group: "Sonora", icon: <Mic2 size={15} />, run: onToggleRomanization },
       { id: "act-rpc", label: "Alternar Discord Rich Presence", group: "Sonora", icon: <Command size={15} />, run: onToggleDiscordRpc },
       { id: "thm-adp", label: "Tema: Adaptativo (Carátula)", group: "Temas", icon: <Palette size={15} />, run: () => onSelectTheme("adaptive") },

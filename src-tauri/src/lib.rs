@@ -52,6 +52,9 @@ async fn get_bootstrap_info(state: State<'_, AppState>) -> Result<BootstrapInfo,
         .map_err(|e| e.to_string())?
         .clone();
     let media_server_port = *state.media_port.read().map_err(|e| e.to_string())?;
+    if state.spotify.status().await.0 {
+        let _ = state.spotify.refresh_access_token(false).await;
+    }
     let (spotify_connected, spotify_user, spotify_product, _) = state.spotify.status().await;
     let soloist_status = state.soloist.status(&settings.soloist_exe_path).await;
     let builtin_ready =
@@ -601,6 +604,59 @@ async fn unified_spotify_login(
 }
 
 #[tauri::command]
+async fn spotify_refresh_session(
+    state: State<'_, AppState>,
+) -> Result<(bool, Option<String>, Option<String>), String> {
+    let tokens = state.spotify.refresh_access_token(true).await?;
+    Ok((
+        true,
+        tokens.user_display_name,
+        tokens.user_product,
+    ))
+}
+
+#[tauri::command]
+async fn spotify_login_with_refresh_token(
+    state: State<'_, AppState>,
+    client_id: String,
+    refresh_token: String,
+    client_secret: Option<String>,
+) -> Result<(bool, Option<String>, Option<String>), String> {
+    let clean_cid = client_id.trim().to_string();
+    let clean_sec = client_secret.as_deref().unwrap_or_default().trim().to_string();
+    let tokens = state
+        .spotify
+        .login_with_refresh_token(clean_cid.clone(), refresh_token, client_secret)
+        .await?;
+
+    if let Ok(mut guard) = state.settings.write() {
+        guard.spotify_client_id = clean_cid;
+        if !clean_sec.is_empty() {
+            guard.spotify_client_secret = clean_sec;
+        }
+        let _ = config::save_settings(&guard);
+    }
+
+    if state.soloist.is_running().await && !state.soloist.is_paired().await {
+        if let Some(dev) = state
+            .spotify
+            .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
+            .await
+        {
+            let _ = state.spotify.transfer_playback(&dev.id, false).await;
+            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            let _ = state.soloist.refresh_auth_state().await;
+        }
+    }
+
+    Ok((
+        true,
+        tokens.user_display_name,
+        tokens.user_product,
+    ))
+}
+
+#[tauri::command]
 async fn get_changelog_and_updates(online: Option<bool>) -> Result<UpdateStatusInfo, String> {
     if online.unwrap_or(false) {
         updater::check_updates(false).await
@@ -1032,11 +1088,7 @@ pub fn run() {
     let settings = config::load_settings();
     let initial_soloist_key = settings.soloist_api_key.clone();
     let initial_soloist_exe = settings.soloist_exe_path.clone();
-    let restored_tokens = if !initial_soloist_key.trim().is_empty() {
-        config::load_tokens()
-    } else {
-        None
-    };
+    let restored_tokens = config::load_tokens();
     let media_state = MediaServerState::default();
     let app_state = AppState {
         settings: RwLock::new(settings),
@@ -1115,6 +1167,20 @@ pub fn run() {
                 }
             });
 
+            let refresh_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let spotify = {
+                    let st = refresh_handle.state::<AppState>();
+                    st.spotify.clone()
+                };
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(45 * 60)).await;
+                    if spotify.status().await.0 {
+                        let _ = spotify.refresh_access_token(false).await;
+                    }
+                }
+            });
+
             let watch_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut last_mod = wallpaper_engine::config_modified_time();
@@ -1173,6 +1239,8 @@ pub fn run() {
             media_control,
             spotify_login,
             unified_spotify_login,
+            spotify_refresh_session,
+            spotify_login_with_refresh_token,
             spotify_logout,
             get_changelog_and_updates,
             install_app_update,
