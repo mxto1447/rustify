@@ -2,7 +2,6 @@ import React, { useEffect, useState } from "react";
 import { RotateCcw, Save, Sliders, X } from "lucide-react";
 import { api } from "../api";
 import { audioEngine, EQ_FREQUENCIES, EQ_PRESETS } from "../audioEngine";
-import { ytmPlayer } from "../ytmPlayer";
 import type { EqProfile } from "../types";
 
 interface Props {
@@ -204,7 +203,6 @@ const EqualizerViewInner: React.FC<Props> = ({
               onClick={() => {
                 setPlaybackRate(rate);
                 audioEngine.setPlaybackRate(rate);
-                ytmPlayer.setPlaybackRate(rate);
               }}
             >
               {rate}x
@@ -238,7 +236,6 @@ const EqualizerViewInner: React.FC<Props> = ({
               setPlaybackRate(1);
               audioEngine.setPreampDb(0);
               audioEngine.setPlaybackRate(1);
-              ytmPlayer.setPlaybackRate(1);
             }}
           >
             0 dB / 1x

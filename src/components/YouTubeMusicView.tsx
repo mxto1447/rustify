@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Disc3, Heart, ListPlus, Music2, Play, Search, User, Youtube } from "lucide-react";
+import { Disc3, Heart, ListPlus, Music2, Play, Radio, Search, User, Youtube } from "lucide-react";
 import { api, formatMs } from "../api";
 import type { AlbumSummary, ArtistSummary, TrackInfo, YtmHomeSection } from "../types";
 
@@ -11,9 +11,18 @@ interface Props {
   onToggleFavorite: (track: TrackInfo) => void;
   onPlayTrack: (track: TrackInfo, contextUri?: string, upcoming?: TrackInfo[]) => void;
   onAddToQueue: (track: TrackInfo) => void;
+  onStartRadio: (track: TrackInfo) => void;
   onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
 }
+
+const EqBarsMini = () => (
+  <span className="eq-bars-mini" aria-hidden="true">
+    <i />
+    <i />
+    <i />
+  </span>
+);
 
 const YouTubeMusicViewInner: React.FC<Props> = ({
   activeTrackId,
@@ -23,11 +32,13 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
   onToggleFavorite,
   onPlayTrack,
   onAddToQueue,
+  onStartRadio,
   onOpenArtist,
   onOpenAlbum,
 }) => {
   const [query, setQuery] = useState(externalQuery || "");
   const [ytmTab, setYtmTab] = useState<"explore" | "favorites">("explore");
+  const [searchFilter, setSearchFilter] = useState<"all" | "tracks" | "artists" | "albums">("all");
   const [searching, setSearching] = useState(false);
   const [loadingHome, setLoadingHome] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -122,6 +133,28 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
         />
       </div>
 
+      {showingSearch && (
+        <div className="pill-tabs" style={{ marginBottom: 16 }}>
+          {(
+            [
+              ["all", "Todo"],
+              ["tracks", `Canciones (${tracks.length})`],
+              ["artists", `Artistas (${artists.length})`],
+              ["albums", `Álbumes (${albums.length})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`pill-tab ${searchFilter === id ? "active" : ""}`}
+              onClick={() => setSearchFilter(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {!showingSearch && (
         <div className="pill-tabs" style={{ marginBottom: 16 }}>
           <button
@@ -156,7 +189,7 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
 
       {showingSearch ? (
         <>
-          {artists.length > 0 && (
+          {(searchFilter === "all" || searchFilter === "artists") && artists.length > 0 && (
             <section className="home-section" style={{ marginBottom: 24 }}>
               <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Artistas</h3>
               <div className="playlist-grid">
@@ -182,7 +215,7 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
             </section>
           )}
 
-          {tracks.length > 0 && (
+          {(searchFilter === "all" || searchFilter === "tracks") && tracks.length > 0 && (
             <section className="home-section" style={{ marginBottom: 24 }}>
               <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Canciones</h3>
               <div className="track-list">
@@ -192,7 +225,9 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                     className={`track-row ${activeTrackId === tr.id ? "playing" : ""}`}
                     onDoubleClick={() => onPlayTrack(tr, undefined, tracks.slice(idx + 1))}
                   >
-                    <div className="track-idx">{idx + 1}</div>
+                    <div className="track-idx">
+                      {activeTrackId === tr.id ? <EqBarsMini /> : idx + 1}
+                    </div>
                     <div className="track-art">
                       {tr.cover_url ? (
                         <img src={tr.cover_url} loading="lazy" alt={tr.title} />
@@ -265,6 +300,14 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                       <button
                         type="button"
                         className="icon-btn"
+                        title="Iniciar Radio (Auto-Mix)"
+                        onClick={() => onStartRadio(tr)}
+                      >
+                        <Radio size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
                         title="Añadir a la cola"
                         onClick={() => onAddToQueue(tr)}
                       >
@@ -277,7 +320,7 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
             </section>
           )}
 
-          {albums.length > 0 && (
+          {(searchFilter === "all" || searchFilter === "albums") && albums.length > 0 && (
             <section className="home-section">
               <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Álbumes</h3>
               <div className="playlist-grid">
@@ -322,7 +365,9 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                 className={`track-row ${activeTrackId === tr.id ? "playing" : ""}`}
                 onDoubleClick={() => onPlayTrack(tr, undefined, favorites.slice(fIdx + 1))}
               >
-                <div className="track-idx">{fIdx + 1}</div>
+                <div className="track-idx">
+                  {activeTrackId === tr.id ? <EqBarsMini /> : fIdx + 1}
+                </div>
                 <div className="track-art">
                   {tr.cover_url ? (
                     <img src={tr.cover_url} loading="lazy" alt={tr.title} />
@@ -357,6 +402,14 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                   <button
                     type="button"
                     className="icon-btn"
+                    title="Iniciar Radio (Auto-Mix)"
+                    onClick={() => onStartRadio(tr)}
+                  >
+                    <Radio size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
                     title="Añadir a la cola"
                     onClick={() => onAddToQueue(tr)}
                   >
@@ -384,7 +437,9 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                     className={`track-row ${activeTrackId === tr.id ? "playing" : ""}`}
                     onDoubleClick={() => onPlayTrack(tr, undefined, sec.tracks.slice(tIdx + 1))}
                   >
-                    <div className="track-idx">{tIdx + 1}</div>
+                    <div className="track-idx">
+                      {activeTrackId === tr.id ? <EqBarsMini /> : tIdx + 1}
+                    </div>
                     <div className="track-art">
                       {tr.cover_url ? (
                         <img src={tr.cover_url} loading="lazy" alt={tr.title} />
@@ -411,6 +466,14 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                         onClick={() => onToggleFavorite(tr)}
                       >
                         <Heart size={14} fill={favoriteIds.has(tr.id) ? "currentColor" : "none"} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Iniciar Radio (Auto-Mix)"
+                        onClick={() => onStartRadio(tr)}
+                      >
+                        <Radio size={14} />
                       </button>
                       <button
                         type="button"
