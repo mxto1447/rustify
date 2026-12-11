@@ -386,14 +386,44 @@ impl SpotifyClient {
         Ok(tokens)
     }
 
-    async fn valid_access_token(&self) -> Result<String, String> {
+    pub fn token_needs_refresh(expires_at_epoch: u64, now_epoch: u64) -> bool {
+        now_epoch.saturating_add(300) >= expires_at_epoch
+    }
+
+    async fn fetch_user_profile(&self, access_token: &str) -> (Option<String>, Option<String>) {
+        match self
+            .http
+            .get("https://api.spotify.com/v1/me")
+            .bearer_auth(access_token)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => {
+                if let Ok(v) = r.json::<Value>().await {
+                    (
+                        v.get("display_name")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string()),
+                        v.get("product")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string()),
+                    )
+                } else {
+                    (None, None)
+                }
+            }
+            _ => (None, None),
+        }
+    }
+
+    pub async fn refresh_access_token(&self, force: bool) -> Result<SpotifyTokens, String> {
         let mut guard = self.tokens.lock().await;
         let Some(ref mut tok) = *guard else {
             return Err("No has conectado tu cuenta de Spotify API.".to_string());
         };
 
-        if Self::now_epoch() < tok.expires_at_epoch {
-            return Ok(tok.access_token.clone());
+        if !force && !Self::token_needs_refresh(tok.expires_at_epoch, Self::now_epoch()) {
+            return Ok(tok.clone());
         }
 
         let Some(ref refresh) = tok.refresh_token else {
@@ -418,7 +448,12 @@ impl SpotifyClient {
             .map_err(|e| format!("Error refrescando token de Spotify: {}", e))?;
 
         if !resp.status().is_success() {
-            return Err("No se pudo renovar el token de Spotify; vuelve a conectar.".to_string());
+            let status = resp.status();
+            let detail = resp.text().await.unwrap_or_default();
+            return Err(format!(
+                "No se pudo renovar el token de Spotify ({}): {}",
+                status, detail
+            ));
         }
 
         let body: Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -430,9 +465,100 @@ impl SpotifyClient {
         }
         let expires_in = body["expires_in"].as_u64().unwrap_or(3600);
         tok.expires_at_epoch = Self::now_epoch() + expires_in.saturating_sub(60);
-        let _ = config::save_tokens(tok);
 
-        Ok(tok.access_token.clone())
+        if tok.user_display_name.is_none() {
+            let (dn, prod) = self.fetch_user_profile(&tok.access_token).await;
+            tok.user_display_name = dn;
+            if tok.user_product.is_none() {
+                tok.user_product = prod;
+            }
+        }
+
+        let _ = config::save_tokens(tok);
+        Ok(tok.clone())
+    }
+
+    pub async fn login_with_refresh_token(
+        &self,
+        client_id: String,
+        refresh_token: String,
+        client_secret: Option<String>,
+    ) -> Result<SpotifyTokens, String> {
+        let cid = client_id.trim().to_string();
+        let rtok = refresh_token.trim().to_string();
+        if cid.is_empty() {
+            return Err("Ingresa tu Spotify Client ID de developer.spotify.com/dashboard.".to_string());
+        }
+        if cid == LIBRESPOT_CLIENT_ID {
+            return Err("Usa el Client ID de tu propia app en developer.spotify.com/dashboard para evitar límites 429.".to_string());
+        }
+        if !Self::looks_like_client_id(&cid) {
+            return Err("El Client ID debe tener exactamente 32 caracteres hexadecimales.".to_string());
+        }
+        if rtok.is_empty() {
+            return Err("Ingresa tu Refresh Token de Spotify.".to_string());
+        }
+        let csec = client_secret.unwrap_or_default().trim().to_string();
+
+        let mut form_fields: Vec<(&str, &str)> = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", rtok.as_str()),
+            ("client_id", cid.as_str()),
+        ];
+        if !csec.is_empty() {
+            form_fields.push(("client_secret", csec.as_str()));
+        }
+
+        let resp = self
+            .http
+            .post("https://accounts.spotify.com/api/token")
+            .form(&form_fields)
+            .send()
+            .await
+            .map_err(|e| format!("Error validando refresh token de Spotify: {}", e))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let detail = resp.text().await.unwrap_or_default();
+            return Err(format!(
+                "Refresh Token rechazado por Spotify ({}): {}",
+                status, detail
+            ));
+        }
+
+        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let access_token = body["access_token"]
+            .as_str()
+            .ok_or("Spotify no devolvió access_token.")?
+            .to_string();
+        let next_refresh = body["refresh_token"]
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or(rtok);
+        let expires_in = body["expires_in"].as_u64().unwrap_or(3600);
+
+        let (display_name, product) = self.fetch_user_profile(&access_token).await;
+
+        let tokens = SpotifyTokens {
+            client_id: cid,
+            client_secret: csec,
+            access_token,
+            refresh_token: Some(next_refresh),
+            expires_at_epoch: Self::now_epoch() + expires_in.saturating_sub(60),
+            user_display_name: display_name,
+            user_product: product,
+            has_streaming_scope: true,
+        };
+
+        let _ = config::save_tokens(&tokens);
+        *self.tokens.lock().await = Some(tokens.clone());
+        Ok(tokens)
+    }
+
+    async fn valid_access_token(&self) -> Result<String, String> {
+        self.refresh_access_token(false)
+            .await
+            .map(|tok| tok.access_token)
     }
 
     fn parse_track(item: &Value) -> Option<TrackInfo> {
@@ -1475,5 +1601,17 @@ impl SpotifyClient {
 
         tracks.truncate(25);
         Ok(tracks)
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::SpotifyClient;
+
+    #[test]
+    fn token_needs_refresh_triggers_within_five_minute_window() {
+        assert!(!SpotifyClient::token_needs_refresh(1_000, 500));
+        assert!(SpotifyClient::token_needs_refresh(1_000, 700));
+        assert!(SpotifyClient::token_needs_refresh(1_000, 1_100));
     }
 }

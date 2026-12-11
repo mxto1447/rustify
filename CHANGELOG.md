@@ -1,5 +1,20 @@
 # Cambios
 
+## [1.3.0]
+
+Reproducción completa en YouTube Music sin cortes al segundo 1, inicio de sesión y renovación con Refresh Token de Spotify, nuevas funciones inspiradas en Sonora y nuevo logotipo oficial de Rustify.
+
+### Novedades y correcciones
+
+- **Reproducción completa en YouTube Music (fix de corte al segundo 1):** integrado el reproductor oficial YouTube IFrame Player API en WebView2 para evitar los bloqueos HTTP 403 de rangos `>= 1 MB` en `googlevideo.com`, manteniendo el proxy Rust `/ytm-stream/{video_id}` como respaldo automático para pistas sin inserción.
+- **Refresh Token en inicio de sesión y renovación automática:** ahora puedes iniciar sesión directamente con tu **Refresh Token** de Spotify sin abrir el navegador (tanto en la pantalla inicial como en Ajustes), los tokens guardados se restauran y renuevan proactivamente al iniciar la app y cada 45 minutos en segundo plano, y se añade el botón **Renovar token (Refresh)** en Ajustes.
+- **Funciones de Sonora ampliadas:**
+  - **Temporizador de apagado (Sleep Timer):** opciones de `15`, `30`, `45`, `60 min` o `Al terminar pista actual` desde el dock y la paleta de comandos (`Ctrl+P`), con atenuación suave de volumen en los últimos 3 segundos.
+  - **Mini-Reproductor flotante siempre visible:** modo compacto (`400×156`) accesible desde la barra superior o `Ctrl+P` con controles de reproducción, progreso y volumen.
+  - **Favoritos de YouTube Music:** guarda y reproduce tus canciones favoritas de YouTube Music desde el botón corazón en las listas o en el reproductor.
+  - **Estadísticas de escucha:** nueva pestaña en Historial con total de reproducciones, tiempo estimado, desglose por fuente (Spotify / YouTube Music / Local), Top 5 Artistas y Top 5 Canciones.
+- **Nuevo logotipo e iconos de Rustify:** nuevo emblema en degradado esmeralda a coral/óxido actualizado en la app, instalador y ejecutable de Windows (`icon.ico` multi-resolución).
+
 ## [1.2.1]
 
 Corrección crítica de la reproducción de audio en YouTube Music y mejoras en el servidor multimedia local.

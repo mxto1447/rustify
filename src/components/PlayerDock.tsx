@@ -6,6 +6,7 @@ import {
   Maximize2,
   Mic2,
   MonitorSpeaker,
+  Moon,
   Music2,
   Pause,
   Play,
@@ -30,6 +31,11 @@ interface Props {
   spotifyConnected: boolean;
   soloistStatus: SoloistStatus | null;
   builtinReady: boolean;
+  ytmFavoriteIds: Set<string>;
+  sleepTimerMode: "off" | "countdown" | "end_of_track";
+  sleepTimerRemainingSec: number;
+  onSetSleepTimer: (mode: "off" | "countdown" | "end_of_track", minutes?: number) => void;
+  onToggleYtmFavorite: (track: NonNullable<NowPlayingState["track"]>) => void;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -54,6 +60,11 @@ const PlayerDockInner: React.FC<Props> = ({
   spotifyConnected,
   soloistStatus,
   builtinReady,
+  ytmFavoriteIds,
+  sleepTimerMode,
+  sleepTimerRemainingSec,
+  onSetSleepTimer,
+  onToggleYtmFavorite,
   onTogglePlay,
   onPrev,
   onNext,
@@ -72,6 +83,13 @@ const PlayerDockInner: React.FC<Props> = ({
   const [draggingPos, setDraggingPos] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
   const [prevVol, setPrevVol] = useState(80);
+  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+
+  const formatTimer = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  };
 
   const track = nowPlaying.track;
   const duration = Math.max(nowPlaying.duration_ms || track?.duration_ms || 0, 1);
@@ -146,6 +164,20 @@ const PlayerDockInner: React.FC<Props> = ({
             title={nowPlaying.is_liked ? "Quitar de Favoritos" : "Guardar en Favoritos"}
           >
             <Heart size={15} fill={nowPlaying.is_liked ? "currentColor" : "none"} />
+          </button>
+        )}
+        {track && track.source === "youtube" && (
+          <button
+            type="button"
+            className={`icon-btn ${ytmFavoriteIds.has(track.id) ? "active" : ""}`}
+            onClick={() => onToggleYtmFavorite(track)}
+            title={
+              ytmFavoriteIds.has(track.id)
+                ? "Quitar de Favoritos de YouTube Music"
+                : "Guardar en Favoritos de YouTube Music"
+            }
+          >
+            <Heart size={15} fill={ytmFavoriteIds.has(track.id) ? "currentColor" : "none"} />
           </button>
         )}
       </div>
@@ -232,6 +264,63 @@ const PlayerDockInner: React.FC<Props> = ({
             <span>{deviceShortLabel}</span>
           </button>
         )}
+
+        <div className="sleep-timer-wrap">
+          <button
+            type="button"
+            className={`icon-btn ${sleepTimerMode !== "off" ? "active" : ""}`}
+            onClick={() => setSleepMenuOpen((o) => !o)}
+            title="Temporizador de apagado (Sleep Timer)"
+          >
+            <Moon size={15} />
+            {sleepTimerMode === "countdown" && (
+              <span className="sleep-timer-badge">{formatTimer(sleepTimerRemainingSec)}</span>
+            )}
+            {sleepTimerMode === "end_of_track" && (
+              <span className="sleep-timer-badge">Fin</span>
+            )}
+          </button>
+          {sleepMenuOpen && (
+            <div className="sleep-timer-popover">
+              <div className="sleep-timer-title">Temporizador de apagado</div>
+              {[15, 30, 45, 60].map((mins) => (
+                <button
+                  key={mins}
+                  type="button"
+                  className="sleep-timer-item"
+                  onClick={() => {
+                    onSetSleepTimer("countdown", mins);
+                    setSleepMenuOpen(false);
+                  }}
+                >
+                  {mins} minutos
+                </button>
+              ))}
+              <button
+                type="button"
+                className={`sleep-timer-item ${sleepTimerMode === "end_of_track" ? "active" : ""}`}
+                onClick={() => {
+                  onSetSleepTimer("end_of_track");
+                  setSleepMenuOpen(false);
+                }}
+              >
+                Al terminar pista actual
+              </button>
+              {sleepTimerMode !== "off" && (
+                <button
+                  type="button"
+                  className="sleep-timer-item danger"
+                  onClick={() => {
+                    onSetSleepTimer("off");
+                    setSleepMenuOpen(false);
+                  }}
+                >
+                  Cancelar temporizador
+                </button>
+              )}
+            </div>
+          )}
+        </div>
 
         <button
           type="button"

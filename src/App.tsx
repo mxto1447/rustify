@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hasSpotifySession } from "./session";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWindow, LogicalSize, PhysicalSize } from "@tauri-apps/api/window";
 import { api, isTauriRuntime, mediaFileUrl, ytmStreamUrl } from "./api";
 import { audioEngine } from "./audioEngine";
+import { ytmPlayer } from "./ytmPlayer";
 import rustifyLogo from "./assets/rustify-logo.png";
 import { AlbumView } from "./components/AlbumView";
 import { AppleMusicFullscreen } from "./components/AppleMusicFullscreen";
@@ -19,6 +20,7 @@ import { HomeView } from "./components/HomeView";
 import { LibrarySection, LibraryView } from "./components/LibraryView";
 import { LoginView } from "./components/LoginView";
 import { LyricsView } from "./components/LyricsView";
+import { MiniPlayerView } from "./components/MiniPlayerView";
 import { NowPlayingView } from "./components/NowPlayingView";
 import { PlayerDock } from "./components/PlayerDock";
 import { QueueDrawer } from "./components/QueueDrawer";
@@ -161,6 +163,24 @@ export default function App() {
   const [localActiveTrack, setLocalActiveTrack] = useState<TrackInfo | null>(null);
   const [ytmQueue, setYtmQueue] = useState<TrackInfo[]>([]);
   const [localVolume, setLocalVolume] = useState(80);
+  const [ytmFavorites, setYtmFavorites] = useState<TrackInfo[]>(() => {
+    try {
+      const raw = localStorage.getItem("rustify_ytm_favorites_v1");
+      return raw ? (JSON.parse(raw) as TrackInfo[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const ytmFavoriteIds = useMemo(() => new Set(ytmFavorites.map((t) => t.id)), [ytmFavorites]);
+  const [sleepTimerMode, setSleepTimerMode] = useState<"off" | "countdown" | "end_of_track">("off");
+  const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState(0);
+  const sleepTimerModeRef = useRef(sleepTimerMode);
+  sleepTimerModeRef.current = sleepTimerMode;
+  const preSleepVolumeRef = useRef(80);
+  const [miniPlayer, setMiniPlayer] = useState(false);
+  const miniPlayerRef = useRef(miniPlayer);
+  miniPlayerRef.current = miniPlayer;
+  const savedWindowSizeRef = useRef<PhysicalSize | null>(null);
   const [selectedArtist, setSelectedArtist] = useState<{
     id: string;
     source: "spotify_api" | "youtube";
@@ -211,6 +231,56 @@ export default function App() {
       } catch {
         // ignore
       }
+    }
+  }, []);
+
+  const toggleYtmFavorite = useCallback(
+    (track: TrackInfo) => {
+      setYtmFavorites((prev) => {
+        const exists = prev.some((t) => t.id === track.id);
+        const next = exists ? prev.filter((t) => t.id !== track.id) : [track, ...prev];
+        try {
+          localStorage.setItem("rustify_ytm_favorites_v1", JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        showToast(
+          exists
+            ? `Quitada de Favoritos de YouTube Music`
+            : `Guardada en Favoritos de YouTube Music`
+        );
+        return next;
+      });
+    },
+    [showToast]
+  );
+
+  const toggleMiniPlayer = useCallback(async (next?: boolean) => {
+    const target = typeof next === "boolean" ? next : !miniPlayerRef.current;
+    setMiniPlayer(target);
+    if (target) {
+      setZenMode(false);
+      setPaletteOpen(false);
+    }
+    if (!isTauriRuntime()) return;
+    const win = getCurrentWindow();
+    try {
+      if (target) {
+        savedWindowSizeRef.current = await win.innerSize();
+        await win.setMinSize(new LogicalSize(360, 140));
+        await win.setSize(new LogicalSize(400, 156));
+        await win.setAlwaysOnTop(true);
+      } else {
+        await win.setAlwaysOnTop(false);
+        await win.setMinSize(new LogicalSize(940, 640));
+        if (savedWindowSizeRef.current) {
+          await win.setSize(savedWindowSizeRef.current);
+        } else {
+          await win.setSize(new LogicalSize(1280, 820));
+        }
+      }
+    } catch {
+      // ignore
     }
   }, []);
 
@@ -333,10 +403,13 @@ export default function App() {
   const syncNowPlaying = useCallback(async () => {
     const locTrack = localActiveTrackRef.current;
     if (locTrack) {
-      const prog = audioEngine.getProgressMs();
-      const dur = audioEngine.getDurationMs() || locTrack.duration_ms;
       const isYtm = locTrack.source === "youtube";
-      const playing = audioEngine.isPlaying();
+      const useYtmPlayer = isYtm && ytmPlayer.isActive();
+      const prog = useYtmPlayer ? ytmPlayer.getProgressMs() : audioEngine.getProgressMs();
+      const dur =
+        (useYtmPlayer ? ytmPlayer.getDurationMs() : audioEngine.getDurationMs()) ||
+        locTrack.duration_ms;
+      const playing = useYtmPlayer ? ytmPlayer.isPlaying() : audioEngine.isPlaying();
       setNowPlaying({
         is_playing: playing,
         source: isYtm ? "youtube" : "local",
@@ -574,21 +647,39 @@ export default function App() {
     }
   }, [nowPlaying.accent_color, settings.theme_preset, settings.adaptive_theme]);
 
-  // Always keep audioEngine state changes synchronized (works for Local & YouTube Music even without Soloist)
+  // Always keep audioEngine and ytmPlayer state changes synchronized
   useEffect(() => {
-    audioEngine.onStateChange(() => {
+    const onChange = () => {
       void syncNowPlaying();
+    };
+    audioEngine.onStateChange(onChange);
+    ytmPlayer.onStateChange(onChange);
+    ytmPlayer.onError((code) => {
+      const active = localActiveTrackRef.current;
+      if ((code === 101 || code === 150 || code === 2) && active?.source === "youtube" && mediaPort > 0) {
+        ytmPlayer.pause();
+        audioEngine.setVolume(localVolumeRef.current);
+        audioEngine.setEq(settingsRef.current.eq_enabled, settingsRef.current.eq_bands);
+        void audioEngine.playUrl(ytmStreamUrl(mediaPort, active.id)).catch((err) => {
+          showToast(`No se pudo reproducir YouTube Music: ${String(err)}`);
+        });
+      } else {
+        showToast(`YouTube Music devolvió error (${code}) al reproducir esta pista.`);
+      }
     });
     return () => {
       audioEngine.onStateChange(null);
+      ytmPlayer.onStateChange(null);
+      ytmPlayer.onError(null);
     };
-  }, [syncNowPlaying]);
+  }, [syncNowPlaying, mediaPort, showToast]);
 
   // Event-driven Now Playing sync (0 polling when unfocused/hidden, local, or Soloist paused)
   useEffect(() => {
     if (!soloistStatus?.running || !soloistStatus.paired) {
       if (!localActiveTrackRef.current) {
         audioEngine.pause();
+        ytmPlayer.pause();
       }
       return;
     }
@@ -626,7 +717,9 @@ export default function App() {
     if (!nowPlaying.is_playing || !isForeground) return;
     const stepMs = needsFineLyricsSync ? 300 : 1000;
     const id = window.setInterval(() => {
-      if (nowPlaying.source === "local" || nowPlaying.source === "youtube") {
+      if (nowPlaying.source === "youtube" && ytmPlayer.isActive()) {
+        setDisplayProgressMs(ytmPlayer.getProgressMs());
+      } else if (nowPlaying.source === "local" || nowPlaying.source === "youtube") {
         setDisplayProgressMs(audioEngine.getProgressMs());
       } else {
         const elapsed = Math.max(0, Date.now() - lastSyncEpochRef.current);
@@ -650,27 +743,42 @@ export default function App() {
     if (!localActiveTrack || !nowPlaying.is_playing) return;
     if (nowPlaying.source !== "local" && nowPlaying.source !== "youtube") return;
     const id = window.setInterval(() => {
-      if (audioEngine.isPlaying()) {
-        const prog = audioEngine.getProgressMs();
-        const dur = audioEngine.getDurationMs() || localActiveTrack.duration_ms;
+      const useYtm = localActiveTrack.source === "youtube" && ytmPlayer.isActive();
+      const playing = useYtm ? ytmPlayer.isPlaying() : audioEngine.isPlaying();
+      if (playing) {
+        const prog = useYtm ? ytmPlayer.getProgressMs() : audioEngine.getProgressMs();
+        const dur =
+          (useYtm ? ytmPlayer.getDurationMs() : audioEngine.getDurationMs()) ||
+          localActiveTrack.duration_ms;
         void api.reportPlaybackActivity(localActiveTrack, true, prog, dur).catch(() => {});
       }
     }, 10000);
     return () => window.clearInterval(id);
   }, [localActiveTrack, nowPlaying.is_playing, nowPlaying.source]);
 
-  // Auto-advance local and YouTube Music tracks on end
+  // Auto-advance local and YouTube Music tracks on end (or stop on sleep timer)
   useEffect(() => {
-    audioEngine.onEnded(() => {
+    const handleEnded = () => {
       if (!localActiveTrack) return;
+      if (sleepTimerModeRef.current === "end_of_track") {
+        setSleepTimerMode("off");
+        setSleepTimerRemainingSec(0);
+        setNowPlaying((p) => ({ ...p, is_playing: false }));
+        showToast("Temporizador de apagado finalizado");
+        return;
+      }
       if (localActiveTrack.source === "youtube") {
         const q = ytmQueueRef.current;
-        if (q.length > 1 && mediaPort > 0) {
+        if (q.length > 1) {
           const idx = q.findIndex((t) => t.id === localActiveTrack.id);
           if (idx >= 0 && idx + 1 < q.length) {
             const next = q[idx + 1];
+            localActiveTrackRef.current = next;
             setLocalActiveTrack(next);
-            void audioEngine.playUrl(ytmStreamUrl(mediaPort, next.id));
+            ytmPlayer.setVolume(localVolumeRef.current);
+            void ytmPlayer.playVideo(next.id).catch((e) => {
+              showToast(`No se pudo reproducir YouTube Music: ${String(e)}`);
+            });
           }
         }
         return;
@@ -679,11 +787,14 @@ export default function App() {
       const idx = localTracks.findIndex((t) => t.id === localActiveTrack.id);
       const next = localTracks[(idx + 1) % localTracks.length];
       if (next && next.local_path && mediaPort > 0) {
+        localActiveTrackRef.current = next;
         setLocalActiveTrack(next);
         void audioEngine.playUrl(mediaFileUrl(mediaPort, next.local_path));
       }
-    });
-  }, [localActiveTrack, localTracks, mediaPort]);
+    };
+    audioEngine.onEnded(handleEnded);
+    ytmPlayer.onEnded(handleEnded);
+  }, [localActiveTrack, localTracks, mediaPort, showToast]);
 
   // Auto-fetch synced lyrics from LRCLIB whenever track changes
   useEffect(() => {
@@ -833,18 +944,59 @@ export default function App() {
     }
   }, [showToast]);
 
+  const handleRefreshSession = useCallback(async () => {
+    const [connected, name, product] = await api.spotifyRefreshSession();
+    setSpotifyConnected(connected);
+    if (name) setSpotifyUser(name);
+    if (product) setSpotifyProduct(product);
+    showToast("Token de Spotify renovado correctamente");
+  }, [showToast]);
+
+  const handleLoginWithRefreshToken = useCallback(
+    async (soloKey: string, soloExe: string, cid: string, rtok: string) => {
+      const cleanKey = soloKey.trim();
+      const cleanExe = soloExe.trim();
+      const cleanCid = cid.trim();
+      if (cleanKey && !soloistStatus?.running) {
+        const st = await api.soloistStart(cleanKey, cleanExe);
+        setSoloistStatus(st);
+      }
+      const [connected, name, product] = await api.spotifyLoginWithRefreshToken(
+        cleanCid,
+        rtok.trim()
+      );
+      setSpotifyConnected(connected);
+      setSpotifyUser(name);
+      setSpotifyProduct(product);
+      setSettings((prev) => ({
+        ...prev,
+        soloist_api_key: cleanKey || prev.soloist_api_key,
+        soloist_exe_path: cleanExe || prev.soloist_exe_path,
+        spotify_client_id: cleanCid || prev.spotify_client_id,
+      }));
+      showToast(`Sesión iniciada con Refresh Token (${name || "Spotify"})`);
+    },
+    [soloistStatus?.running, showToast]
+  );
+
   // Playback handlers
   const handleTogglePlay = useCallback(async () => {
     if ((nowPlaying.source === "local" || nowPlaying.source === "youtube") && localActiveTrack) {
-      await audioEngine.togglePlay();
-      const playing = audioEngine.isPlaying();
+      const useYtm = nowPlaying.source === "youtube" && ytmPlayer.isActive();
+      if (useYtm) {
+        ytmPlayer.togglePlay();
+      } else {
+        await audioEngine.togglePlay();
+      }
+      const playing = useYtm ? ytmPlayer.isPlaying() : audioEngine.isPlaying();
       setNowPlaying((p) => ({ ...p, is_playing: playing }));
       void api
         .reportPlaybackActivity(
           localActiveTrack,
           playing,
-          audioEngine.getProgressMs(),
-          audioEngine.getDurationMs() || localActiveTrack.duration_ms
+          useYtm ? ytmPlayer.getProgressMs() : audioEngine.getProgressMs(),
+          (useYtm ? ytmPlayer.getDurationMs() : audioEngine.getDurationMs()) ||
+            localActiveTrack.duration_ms
         )
         .catch(() => {});
       return;
@@ -864,14 +1016,17 @@ export default function App() {
   }, [nowPlaying.source, nowPlaying.track, nowPlaying.is_playing, localActiveTrack, showToast]);
 
   const handleNext = useCallback(async () => {
-    if (nowPlaying.source === "youtube" && localActiveTrack && mediaPort > 0) {
+    if (nowPlaying.source === "youtube" && localActiveTrack) {
       const q = ytmQueueRef.current;
       if (q.length > 1) {
         const idx = q.findIndex((t) => t.id === localActiveTrack.id);
         const next = q[(idx + 1) % q.length];
         if (next) {
+          localActiveTrackRef.current = next;
           setLocalActiveTrack(next);
-          await audioEngine.playUrl(ytmStreamUrl(mediaPort, next.id));
+          audioEngine.pause();
+          ytmPlayer.setVolume(localVolumeRef.current);
+          await ytmPlayer.playVideo(next.id);
         }
       }
       return;
@@ -880,6 +1035,7 @@ export default function App() {
       const idx = localTracks.findIndex((t) => t.id === localActiveTrack.id);
       const next = localTracks[(idx + 1) % localTracks.length];
       if (next?.local_path && mediaPort > 0) {
+        ytmPlayer.pause();
         setLocalActiveTrack(next);
         await audioEngine.playUrl(mediaFileUrl(mediaPort, next.local_path));
       }
@@ -893,14 +1049,17 @@ export default function App() {
   }, [nowPlaying.source, localActiveTrack, localTracks, mediaPort, showToast]);
 
   const handlePrev = useCallback(async () => {
-    if (nowPlaying.source === "youtube" && localActiveTrack && mediaPort > 0) {
+    if (nowPlaying.source === "youtube" && localActiveTrack) {
       const q = ytmQueueRef.current;
       if (q.length > 1) {
         const idx = q.findIndex((t) => t.id === localActiveTrack.id);
         const prev = q[(idx - 1 + q.length) % q.length];
         if (prev) {
+          localActiveTrackRef.current = prev;
           setLocalActiveTrack(prev);
-          await audioEngine.playUrl(ytmStreamUrl(mediaPort, prev.id));
+          audioEngine.pause();
+          ytmPlayer.setVolume(localVolumeRef.current);
+          await ytmPlayer.playVideo(prev.id);
         }
       }
       return;
@@ -909,6 +1068,7 @@ export default function App() {
       const idx = localTracks.findIndex((t) => t.id === localActiveTrack.id);
       const prev = localTracks[(idx - 1 + localTracks.length) % localTracks.length];
       if (prev?.local_path && mediaPort > 0) {
+        ytmPlayer.pause();
         setLocalActiveTrack(prev);
         await audioEngine.playUrl(mediaFileUrl(mediaPort, prev.local_path));
       }
@@ -927,6 +1087,10 @@ export default function App() {
       setDisplayProgressMs(targetMs);
       lastBaseProgressRef.current = targetMs;
       lastSyncEpochRef.current = Date.now();
+      if (nowPlaying.source === "youtube" && ytmPlayer.isActive()) {
+        ytmPlayer.seek(targetMs);
+        return;
+      }
       if (nowPlaying.source === "local" || nowPlaying.source === "youtube") {
         audioEngine.seek(targetMs);
         return;
@@ -946,6 +1110,7 @@ export default function App() {
       if (nowPlaying.source === "local" || nowPlaying.source === "youtube") {
         setLocalVolume(percent);
         audioEngine.setVolume(percent);
+        ytmPlayer.setVolume(percent);
         return;
       }
       try {
@@ -956,6 +1121,60 @@ export default function App() {
     },
     [nowPlaying.source]
   );
+
+  const handleSetSleepTimer = useCallback(
+    (mode: "off" | "countdown" | "end_of_track", minutes = 15) => {
+      if (mode === "off") {
+        setSleepTimerMode("off");
+        setSleepTimerRemainingSec(0);
+        showToast("Temporizador cancelado");
+        return;
+      }
+      if (mode === "end_of_track") {
+        setSleepTimerMode("end_of_track");
+        setSleepTimerRemainingSec(0);
+        showToast("La música se pausará al terminar esta pista");
+        return;
+      }
+      preSleepVolumeRef.current = nowPlayingRef.current.volume_percent || localVolumeRef.current || 80;
+      setSleepTimerMode("countdown");
+      setSleepTimerRemainingSec(minutes * 60);
+      showToast(`Temporizador configurado: ${minutes} min`);
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    if (sleepTimerMode !== "countdown") return;
+    const id = window.setInterval(() => {
+      setSleepTimerRemainingSec((prev) => {
+        if (prev <= 1) {
+          if (localActiveTrackRef.current) {
+            ytmPlayer.pause();
+            audioEngine.pause();
+            ytmPlayer.setVolume(preSleepVolumeRef.current);
+            audioEngine.setVolume(preSleepVolumeRef.current);
+          } else {
+            void api.mediaControl("pause").catch(() => {});
+          }
+          setNowPlaying((p) => ({ ...p, is_playing: false, volume_percent: preSleepVolumeRef.current }));
+          setLocalVolume(preSleepVolumeRef.current);
+          setSleepTimerMode("off");
+          showToast("Temporizador de apagado finalizado");
+          return 0;
+        }
+        const next = prev - 1;
+        if (next <= 3) {
+          const faded = Math.max(0, Math.round(preSleepVolumeRef.current * (next / 4)));
+          ytmPlayer.setVolume(faded);
+          audioEngine.setVolume(faded);
+          setNowPlaying((p) => ({ ...p, volume_percent: faded }));
+        }
+        return next;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepTimerMode, showToast]);
 
   const handleToggleShuffle = async () => {
     const next = !nowPlaying.shuffle;
@@ -1012,19 +1231,19 @@ export default function App() {
     contextUri?: string,
     upcoming?: TrackInfo[]
   ) => {
-    if (track.source === "youtube" && mediaPort > 0) {
+    if (track.source === "youtube") {
       try {
         await api.mediaControl("pause");
       } catch {
         // ignore if Spotify isn't playing
       }
+      audioEngine.pause();
       const nextQueue = upcoming ? [track, ...upcoming] : [track];
       localActiveTrackRef.current = track;
       ytmQueueRef.current = nextQueue;
       setLocalActiveTrack(track);
       setYtmQueue(nextQueue);
-      audioEngine.setVolume(localVolume);
-      audioEngine.setEq(settings.eq_enabled, settings.eq_bands);
+      ytmPlayer.setVolume(localVolume);
       setNowPlaying((prev) => ({
         ...prev,
         is_playing: true,
@@ -1037,19 +1256,28 @@ export default function App() {
         accent_color: { r: 255, g: 78, b: 69 },
       }));
       setDisplayProgressMs(0);
-      showToast(`Cargando desde YouTube Music: ${track.title}`);
+      showToast(`Reproduciendo desde YouTube Music: ${track.title}`);
       try {
-        await audioEngine.playUrl(ytmStreamUrl(mediaPort, track.id));
+        await ytmPlayer.playVideo(track.id);
         void api
           .reportPlaybackActivity(track, true, 0, track.duration_ms)
           .catch(() => {});
       } catch (e) {
+        if (mediaPort > 0) {
+          try {
+            await audioEngine.playUrl(ytmStreamUrl(mediaPort, track.id));
+            return;
+          } catch {
+            // fall through
+          }
+        }
         showToast(`No se pudo reproducir YouTube Music: ${String(e)}`);
       }
       return;
     }
 
     if (track.source === "local" && track.local_path && mediaPort > 0) {
+      ytmPlayer.pause();
       localActiveTrackRef.current = track;
       setLocalActiveTrack(track);
       audioEngine.setVolume(localVolume);
@@ -1066,6 +1294,7 @@ export default function App() {
     }
 
     localActiveTrackRef.current = null;
+    ytmPlayer.pause();
     audioEngine.pause();
     setLocalActiveTrack(null);
     try {
@@ -1439,8 +1668,20 @@ export default function App() {
           spotifyUser={spotifyUser}
           soloistStatus={soloistStatus}
           onUnifiedLogin={handleUnifiedLogin}
+          onLoginWithRefreshToken={handleLoginWithRefreshToken}
           onActivateSoloist={handleActivateSoloist}
           onOpenSpotifyDesktop={api.openSpotifyDesktop}
+        />
+      ) : miniPlayer ? (
+        <MiniPlayerView
+          nowPlaying={nowPlaying}
+          displayProgressMs={displayProgressMs}
+          onTogglePlay={() => void handleTogglePlay()}
+          onPrev={() => void handlePrev()}
+          onNext={() => void handleNext()}
+          onSeek={(ms) => void handleSeek(ms)}
+          onVolume={(v) => void handleVolume(v)}
+          onExitMini={() => void toggleMiniPlayer(false)}
         />
       ) : (
         <>
@@ -1453,6 +1694,7 @@ export default function App() {
               updateInfo.update_available ? updateInfo.latest_version : null
             }
             onToggleZen={onTitleToggleZen}
+            onToggleMiniPlayer={() => void toggleMiniPlayer(true)}
             onOpenSearch={onOpenSearchTab}
             onOpenCommandPalette={() => setPaletteOpen(true)}
             onOpenWallpaper={onOpenWallpaperTab}
@@ -1554,6 +1796,9 @@ export default function App() {
                 <YouTubeMusicView
                   activeTrackId={nowPlaying.track?.id ?? null}
                   externalQuery={extSearchQuery}
+                  favorites={ytmFavorites}
+                  favoriteIds={ytmFavoriteIds}
+                  onToggleFavorite={toggleYtmFavorite}
                   onPlayTrack={onPlayTrackStable}
                   onAddToQueue={onAddToQueueStable}
                   onOpenArtist={openArtistPage}
@@ -1691,6 +1936,20 @@ export default function App() {
                       showToast(String(e));
                     }
                   }}
+                  onRefreshSession={async () => {
+                    try {
+                      await handleRefreshSession();
+                    } catch (e) {
+                      showToast(String(e));
+                    }
+                  }}
+                  onLoginWithRefreshToken={async (cid, rtok) => {
+                    try {
+                      await handleLoginWithRefreshToken("", "", cid, rtok);
+                    } catch (e) {
+                      showToast(String(e));
+                    }
+                  }}
                   onLogout={async () => {
                     await handleStopSoloist();
                     setSpotifyConnected(false);
@@ -1716,6 +1975,11 @@ export default function App() {
             spotifyConnected={spotifyConnected}
             soloistStatus={soloistStatus}
             builtinReady={builtinReady}
+            ytmFavoriteIds={ytmFavoriteIds}
+            sleepTimerMode={sleepTimerMode}
+            sleepTimerRemainingSec={sleepTimerRemainingSec}
+            onSetSleepTimer={handleSetSleepTimer}
+            onToggleYtmFavorite={toggleYtmFavorite}
             onTogglePlay={() => void handleTogglePlay()}
             onPrev={() => void handlePrev()}
             onNext={() => void handleNext()}
@@ -1830,6 +2094,8 @@ export default function App() {
               setZenMode((z) => !z);
               setActiveTab("now");
             }}
+            onToggleMiniPlayer={() => void toggleMiniPlayer()}
+            onSetSleepTimer={handleSetSleepTimer}
             onToggleRomanization={() =>
               updateSettingsPatch({ lyrics_romanization: !settings.lyrics_romanization })
             }

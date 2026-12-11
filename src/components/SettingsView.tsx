@@ -38,6 +38,8 @@ interface Props {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onShowToast: (msg: string) => void;
   onLogin: (clientId: string, clientSecret: string, redirectUri: string) => Promise<void>;
+  onRefreshSession: () => Promise<void>;
+  onLoginWithRefreshToken: (clientId: string, refreshToken: string) => Promise<void>;
   onLogout: () => Promise<void>;
   onStartSoloist: (apiKey: string, exePath: string) => Promise<void>;
   onStopSoloist: () => Promise<void>;
@@ -59,6 +61,8 @@ export const SettingsView: React.FC<Props> = ({
   onUpdateSettings,
   onShowToast,
   onLogin,
+  onRefreshSession,
+  onLoginWithRefreshToken,
   onLogout,
   onStartSoloist,
   onStopSoloist,
@@ -69,6 +73,8 @@ export const SettingsView: React.FC<Props> = ({
   const [inputRedirect, setInputRedirect] = useState(
     redirectUri || "http://127.0.0.1:5173/callback"
   );
+  const [inputRefreshToken, setInputRefreshToken] = useState("");
+  const [refreshBusy, setRefreshBusy] = useState(false);
   const [inputSoloKey, setInputSoloKey] = useState(soloistApiKey);
   const [inputSoloExe, setInputSoloExe] = useState(soloistExePath);
   const [busy, setBusy] = useState(false);
@@ -342,10 +348,28 @@ export const SettingsView: React.FC<Props> = ({
                 Plan: {spotifyProduct || "Spotify"} · Web API activa
               </div>
             </div>
-            <button type="button" className="glass-btn" onClick={() => void onLogout()}>
-              <LogOut size={14} />
-              Cerrar sesión
-            </button>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className="glass-btn"
+                disabled={refreshBusy}
+                onClick={async () => {
+                  setRefreshBusy(true);
+                  try {
+                    await onRefreshSession();
+                  } finally {
+                    setRefreshBusy(false);
+                  }
+                }}
+              >
+                <RefreshCw size={13} className={refreshBusy ? "spin" : ""} />
+                {refreshBusy ? "Renovando…" : "Renovar token (Refresh)"}
+              </button>
+              <button type="button" className="glass-btn" onClick={() => void onLogout()}>
+                <LogOut size={14} />
+                Cerrar sesión
+              </button>
+            </div>
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -372,7 +396,16 @@ export const SettingsView: React.FC<Props> = ({
               style={{ fontFamily: "var(--font-mono)", fontSize: 12.5 }}
             />
 
-            <div style={{ display: "flex", gap: 8 }}>
+            <input
+              type="password"
+              className="text-input"
+              value={inputRefreshToken}
+              onChange={(e) => setInputRefreshToken(e.target.value)}
+              placeholder="Refresh Token (opcional, para conectar sin navegador)"
+              style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}
+            />
+
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="glass-btn primary"
@@ -382,6 +415,25 @@ export const SettingsView: React.FC<Props> = ({
                 <LogIn size={14} />
                 {busy ? "Esperando a Spotify…" : "Autorizar biblioteca"}
               </button>
+              {inputRefreshToken.trim() && (
+                <button
+                  type="button"
+                  className="glass-btn"
+                  disabled={refreshBusy || !inputCid.trim()}
+                  onClick={async () => {
+                    setRefreshBusy(true);
+                    try {
+                      await onLoginWithRefreshToken(inputCid, inputRefreshToken);
+                      setInputRefreshToken("");
+                    } finally {
+                      setRefreshBusy(false);
+                    }
+                  }}
+                >
+                  <RefreshCw size={13} />
+                  {refreshBusy ? "Conectando…" : "Conectar con Refresh Token"}
+                </button>
+              )}
             </div>
           </div>
         )}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Check, CheckCircle2, Copy, ExternalLink, Maximize2, Minus, RefreshCw, X } from "lucide-react";
+import { Check, CheckCircle2, Copy, ExternalLink, KeyRound, Maximize2, Minus, RefreshCw, X } from "lucide-react";
 import { isTauriRuntime } from "../api";
 import rustifyLogo from "../assets/rustify-logo.png";
 import type { SoloistStatus } from "../types";
@@ -20,6 +20,12 @@ interface Props {
     clientId: string,
     redirectUri: string
   ) => Promise<void>;
+  onLoginWithRefreshToken: (
+    soloistKey: string,
+    soloistExe: string,
+    clientId: string,
+    refreshToken: string
+  ) => Promise<void>;
   onActivateSoloist: () => Promise<void>;
   onOpenSpotifyDesktop: () => Promise<void>;
 }
@@ -33,6 +39,7 @@ export function LoginView({
   spotifyUser,
   soloistStatus,
   onUnifiedLogin,
+  onLoginWithRefreshToken,
   onActivateSoloist,
   onOpenSpotifyDesktop,
 }: Props) {
@@ -41,6 +48,8 @@ export function LoginView({
   const [redirectUri, setRedirectUri] = useState(
     spotifyRedirectUri || "http://127.0.0.1:5173/callback"
   );
+  const [showRefreshLogin, setShowRefreshLogin] = useState(false);
+  const [refreshToken, setRefreshToken] = useState("");
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -76,6 +85,26 @@ export function LoginView({
         throw new Error("Abre la aplicación de escritorio Rustify para vincular tu cuenta.");
       }
       await onUnifiedLogin(key.trim(), soloistExePath, clientId.trim(), redirectUri.trim());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitRefreshToken() {
+    setBusy(true);
+    setError("");
+    try {
+      if (!isTauriRuntime()) {
+        throw new Error("Abre la aplicación de escritorio Rustify para vincular tu cuenta.");
+      }
+      await onLoginWithRefreshToken(
+        key.trim(),
+        soloistExePath,
+        clientId.trim(),
+        refreshToken.trim()
+      );
     } catch (e) {
       setError(String(e));
     } finally {
@@ -223,17 +252,67 @@ export function LoginView({
           )}
 
           {needsAuthStep || !spotifyConnected ? (
-            <button
-              type="submit"
-              className="login-primary-btn"
-              disabled={busy || (!running && !key.trim()) || (!spotifyConnected && !clientId.trim())}
-            >
-              {busy
-                ? "Conectando Soloist y Biblioteca…"
-                : running && !spotifyConnected
-                  ? "Autorizar Biblioteca y Vincular"
-                  : "Iniciar sesión en Soloist y Biblioteca"}
-            </button>
+            <>
+              <button
+                type="submit"
+                className="login-primary-btn"
+                disabled={busy || (!running && !key.trim()) || (!spotifyConnected && !clientId.trim())}
+              >
+                {busy
+                  ? "Conectando Soloist y Biblioteca…"
+                  : running && !spotifyConnected
+                    ? "Autorizar Biblioteca y Vincular"
+                    : "Iniciar sesión en Soloist y Biblioteca"}
+              </button>
+
+              {!spotifyConnected && (
+                <div style={{ width: "100%", marginTop: 6 }}>
+                  <button
+                    type="button"
+                    className="login-inline-link"
+                    style={{ margin: "0 auto", display: "inline-flex" }}
+                    onClick={() => setShowRefreshLogin((v) => !v)}
+                  >
+                    <KeyRound size={12} />
+                    {showRefreshLogin
+                      ? "Ocultar acceso con Refresh Token"
+                      : "¿Ya tienes un Refresh Token? Iniciar sesión directo"}
+                  </button>
+
+                  {showRefreshLogin && (
+                    <div
+                      className="login-field-group"
+                      style={{
+                        marginTop: 10,
+                        padding: 12,
+                        borderRadius: 12,
+                        background: "rgba(255,255,255,0.04)",
+                        border: "1px solid rgba(255,255,255,0.09)",
+                      }}
+                    >
+                      <input
+                        type="password"
+                        className="glass-input"
+                        placeholder="Pega tu Spotify Refresh Token (AQA...)"
+                        value={refreshToken}
+                        onChange={(e) => setRefreshToken(e.target.value)}
+                        style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}
+                      />
+                      <button
+                        type="button"
+                        className="glass-btn primary"
+                        style={{ marginTop: 8, width: "100%", justifyContent: "center" }}
+                        disabled={busy || !clientId.trim() || !refreshToken.trim()}
+                        onClick={() => void submitRefreshToken()}
+                      >
+                        <KeyRound size={13} />
+                        {busy ? "Validando Refresh Token…" : "Conectar con Refresh Token"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           ) : (
             <div className="login-actions-dual">
               <button
