@@ -647,6 +647,13 @@ export default function App() {
     }
   }, [nowPlaying.accent_color, settings.theme_preset, settings.adaptive_theme]);
 
+  // Sync local media server port into YouTube Music IFrame bridge
+  useEffect(() => {
+    if (mediaPort > 0) {
+      ytmPlayer.setMediaPort(mediaPort);
+    }
+  }, [mediaPort]);
+
   // Always keep audioEngine and ytmPlayer state changes synchronized
   useEffect(() => {
     const onChange = () => {
@@ -656,11 +663,13 @@ export default function App() {
     ytmPlayer.onStateChange(onChange);
     ytmPlayer.onError((code) => {
       const active = localActiveTrackRef.current;
-      if ((code === 101 || code === 150 || code === 2) && active?.source === "youtube" && mediaPort > 0) {
+      const fallbackCodes = new Set([2, 5, 100, 101, 150, 153]);
+      if (fallbackCodes.has(code) && active?.source === "youtube" && mediaPort > 0) {
         ytmPlayer.pause();
         audioEngine.setVolume(localVolumeRef.current);
         audioEngine.setEq(settingsRef.current.eq_enabled, settingsRef.current.eq_bands);
         void audioEngine.playUrl(ytmStreamUrl(mediaPort, active.id)).catch((err) => {
+          if ((err as { name?: string })?.name === "AbortError") return;
           showToast(`No se pudo reproducir YouTube Music: ${String(err)}`);
         });
       } else {
@@ -1243,6 +1252,7 @@ export default function App() {
       ytmQueueRef.current = nextQueue;
       setLocalActiveTrack(track);
       setYtmQueue(nextQueue);
+      if (mediaPort > 0) ytmPlayer.setMediaPort(mediaPort);
       ytmPlayer.setVolume(localVolume);
       setNowPlaying((prev) => ({
         ...prev,
@@ -1267,8 +1277,8 @@ export default function App() {
           try {
             await audioEngine.playUrl(ytmStreamUrl(mediaPort, track.id));
             return;
-          } catch {
-            // fall through
+          } catch (err) {
+            if ((err as { name?: string })?.name === "AbortError") return;
           }
         }
         showToast(`No se pudo reproducir YouTube Music: ${String(e)}`);

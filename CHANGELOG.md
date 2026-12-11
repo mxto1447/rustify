@@ -1,5 +1,15 @@
 # Cambios
 
+## [1.3.1]
+
+Corrección de reproducción de videos y búsqueda en YouTube Music.
+
+### Novedades y correcciones
+
+- **Reproducción de videos de YouTube en YouTube Music:** servido el puente de YouTube IFrame Player desde `http://127.0.0.1:{puerto}/ytm-embed` para evitar el rechazo del origen `http://tauri.localhost` en videos de YouTube, y deduplicados los errores por pista.
+- **Eliminado `AbortError` al cambiar o hacer fallback de pistas:** `LocalAudioEngine` ignora interrupciones `AbortError` provocadas por llamadas posteriores a `pause()` o `playUrl()`.
+- **Estabilidad de búsqueda en YouTube Music:** configurado cliente HTTP/1.1 en `youtube_music.rs` con reintento automático ante conexiones cerradas y cancelación de respuestas obsoletas al escribir rápido.
+
 ## [1.3.0]
 
 Reproducción completa en YouTube Music sin cortes al segundo 1, inicio de sesión y renovación con Refresh Token de Spotify, nuevas funciones inspiradas en Sonora y nuevo logotipo oficial de Rustify.
