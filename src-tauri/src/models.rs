@@ -159,6 +159,10 @@ pub struct AppSettings {
     pub maloja_url: String,
     #[serde(default)]
     pub maloja_api_key: String,
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub ytm_auto_radio: bool,
 }
 
 fn default_redirect_uri() -> String {
@@ -218,6 +222,8 @@ impl Default for AppSettings {
             listenbrainz_token: String::new(),
             maloja_url: String::new(),
             maloja_api_key: String::new(),
+            minimize_to_tray: true,
+            ytm_auto_radio: true,
         }
     }
 }
@@ -361,6 +367,8 @@ pub struct LyricsResponse {
 pub struct BootstrapInfo {
     pub current_version: String,
     pub media_server_port: u16,
+    #[serde(default)]
+    pub media_server_token: String,
     pub settings: AppSettings,
     pub spotify_connected: bool,
     pub spotify_user: Option<String>,
@@ -490,4 +498,28 @@ pub struct ScrobbleStatus {
     pub listenbrainz_configured: bool,
     pub maloja_configured: bool,
     pub last_scrobble: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YtmPlaylist {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub cover_url: Option<String>,
+    pub created_at_epoch: u64,
+    pub updated_at_epoch: u64,
+    pub last_played_epoch: Option<u64>,
+    pub tracks: Vec<TrackInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentPlaylistEntry {
+    pub id: String,
+    pub uri: String,
+    pub name: String,
+    pub subtitle: String,
+    pub cover_url: Option<String>,
+    pub track_count: u32,
+    pub source: String, // "spotify_api" | "youtube"
+    pub played_at_epoch: u64,
 }

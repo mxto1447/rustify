@@ -12,6 +12,7 @@ import type {
   NowPlayingState,
   PlaylistSummary,
   QueueState,
+  RecentPlaylistEntry,
   ScrobbleStatus,
   SearchResults,
   SoloistStatus,
@@ -21,6 +22,7 @@ import type {
   WallpaperEngineStatus,
   WallpaperItem,
   YtmHomeSection,
+  YtmPlaylist,
   YtmSearchResults,
 } from "./types";
 
@@ -118,6 +120,15 @@ const DEMO_PLAYLISTS: PlaylistSummary[] = [
 ];
 
 let previewConnected = typeof window !== "undefined" && window.location.search.includes("preview=app");
+let mediaServerToken = "";
+
+export function setMediaServerToken(token: string): void {
+  mediaServerToken = token || "";
+}
+
+export function getMediaServerToken(): string {
+  return mediaServerToken;
+}
 
 async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>, fallback?: () => T): Promise<T> {
   if (isTauriRuntime()) {
@@ -132,8 +143,9 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>, fallba
 export const api = {
   getBootstrapInfo: () =>
     safeInvoke<BootstrapInfo>("get_bootstrap_info", undefined, () => ({
-      current_version: "1.2.0",
+      current_version: "1.4.0",
       media_server_port: 0,
+      media_server_token: "",
       settings: {
         wallpaper: {
           mode: "ambient_glass",
@@ -174,6 +186,8 @@ export const api = {
         listenbrainz_token: "",
         maloja_url: "",
         maloja_api_key: "",
+        minimize_to_tray: true,
+        ytm_auto_radio: true,
       },
       spotify_connected: previewConnected,
       spotify_user: previewConnected ? "jhsl337_" : null,
@@ -324,10 +338,10 @@ export const api = {
       "get_changelog_and_updates",
       { online },
       () => ({
-        current_version: "1.2.0",
-        latest_version: "1.2.0",
+        current_version: "1.4.0",
+        latest_version: "1.4.0",
         update_available: false,
-        release_title: "Rustify v1.2.0",
+        release_title: "Rustify v1.4.0",
         release_notes: "YouTube Music, funciones de Sonora en Rust y corrección de Soloist.",
         published_at: null,
         html_url: "https://github.com/mxto1447/rustify/releases",
@@ -517,6 +531,49 @@ export const api = {
     safeInvoke<AlbumPage>("ytm_get_album_page", { browseId }),
   ytmGetRadio: (videoId: string) =>
     safeInvoke<TrackInfo[]>("ytm_get_radio", { videoId }, () => []),
+  ytmListPlaylists: () =>
+    safeInvoke<YtmPlaylist[]>("ytm_list_playlists", undefined, () => []),
+  ytmCreatePlaylist: (
+    name: string,
+    description = "",
+    initialTracks: TrackInfo[] = []
+  ) =>
+    safeInvoke<YtmPlaylist>("ytm_create_playlist", {
+      name,
+      description,
+      initialTracks,
+    }),
+  ytmRenamePlaylist: (playlistId: string, name: string, description = "") =>
+    safeInvoke<YtmPlaylist>("ytm_rename_playlist", {
+      playlistId,
+      name,
+      description,
+    }),
+  ytmDeletePlaylist: (playlistId: string) =>
+    safeInvoke<void>("ytm_delete_playlist", { playlistId }),
+  ytmAddTrackToPlaylist: (playlistId: string, track: TrackInfo) =>
+    safeInvoke<YtmPlaylist>("ytm_add_track_to_playlist", { playlistId, track }),
+  ytmRemoveTrackFromPlaylist: (playlistId: string, trackId: string) =>
+    safeInvoke<YtmPlaylist>("ytm_remove_track_from_playlist", {
+      playlistId,
+      trackId,
+    }),
+  ytmReorderPlaylistTrack: (
+    playlistId: string,
+    fromIndex: number,
+    toIndex: number
+  ) =>
+    safeInvoke<YtmPlaylist>("ytm_reorder_playlist_track", {
+      playlistId,
+      fromIndex,
+      toIndex,
+    }),
+  ytmMarkPlaylistPlayed: (playlistId: string) =>
+    safeInvoke<YtmPlaylist | null>("ytm_mark_playlist_played", { playlistId }),
+  getRecentPlaylists: () =>
+    safeInvoke<RecentPlaylistEntry[]>("get_recent_playlists", undefined, () => []),
+  recordRecentPlaylist: (entry: RecentPlaylistEntry) =>
+    safeInvoke<RecentPlaylistEntry[]>("record_recent_playlist", { entry }, () => []),
   getListeningHistory: () =>
     safeInvoke<HistoryEntry[]>("get_listening_history", undefined, () => []),
   clearListeningHistory: () => safeInvoke<void>("clear_listening_history"),
@@ -552,14 +609,20 @@ export const api = {
     safeInvoke<void>("set_autostart_enabled", { enabled }),
 };
 
-export function ytmStreamUrl(port: number, videoId: string): string {
+export function ytmStreamUrl(port: number, videoId: string, token = mediaServerToken): string {
   if (!port || !videoId) return "";
-  return `http://127.0.0.1:${port}/ytm-stream/${encodeURIComponent(videoId)}`;
+  const base = `http://127.0.0.1:${port}/ytm-stream/${encodeURIComponent(videoId)}`;
+  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
 }
 
-export function mediaFileUrl(port: number, absPath: string | null | undefined): string {
+export function mediaFileUrl(
+  port: number,
+  absPath: string | null | undefined,
+  token = mediaServerToken
+): string {
   if (!port || !absPath) return "";
-  return `http://127.0.0.1:${port}/file?path=${encodeURIComponent(absPath)}`;
+  const base = `http://127.0.0.1:${port}/file?path=${encodeURIComponent(absPath)}`;
+  return token ? `${base}&token=${encodeURIComponent(token)}` : base;
 }
 
 export function webWallpaperUrl(port: number, item: WallpaperItem): string {
@@ -577,11 +640,14 @@ export function liveWallpaperFrameUrl(
   port: number,
   nonce: number,
   blurPx = 14,
-  etag?: string | null
+  etag?: string | null,
+  token = mediaServerToken
 ): string {
   if (!port) return "";
-  const base = `http://127.0.0.1:${port}/live-wallpaper/frame?t=${nonce}&blur=${Math.round(blurPx)}`;
-  return etag ? `${base}&etag=${encodeURIComponent(etag)}` : base;
+  let base = `http://127.0.0.1:${port}/live-wallpaper/frame?t=${nonce}&blur=${Math.round(blurPx)}`;
+  if (etag) base += `&etag=${encodeURIComponent(etag)}`;
+  if (token) base += `&token=${encodeURIComponent(token)}`;
+  return base;
 }
 
 export function formatMs(ms: number): string {

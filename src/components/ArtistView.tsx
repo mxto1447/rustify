@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ArrowLeft, Disc3, ListPlus, Music2, Play, Radio, Shuffle, User } from "lucide-react";
+import { ArrowLeft, Disc3, FolderPlus, ListPlus, Music2, Play, Radio, Shuffle, User } from "lucide-react";
 import { api, formatMs } from "../api";
 import type { ArtistPage, TrackInfo } from "../types";
 
@@ -10,6 +10,7 @@ interface Props {
   onBack: () => void;
   onPlayTrack: (track: TrackInfo, contextUri?: string, upcoming?: TrackInfo[]) => void;
   onAddToQueue: (track: TrackInfo) => void;
+  onAddToYtmPlaylist?: (track: TrackInfo) => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
   onStartRadio: (track: TrackInfo) => void;
 }
@@ -21,6 +22,7 @@ export const ArtistView: React.FC<Props> = ({
   onBack,
   onPlayTrack,
   onAddToQueue,
+  onAddToYtmPlaylist,
   onOpenAlbum,
   onStartRadio,
 }) => {
@@ -168,6 +170,26 @@ export const ArtistView: React.FC<Props> = ({
                       {tr.duration_ms > 0 ? formatMs(tr.duration_ms) : ""}
                     </div>
                     <div className="track-actions">
+                      {source === "youtube" && onAddToYtmPlaylist && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Añadir a playlist de YouTube Music"
+                          onClick={() => onAddToYtmPlaylist(tr)}
+                        >
+                          <FolderPlus size={14} />
+                        </button>
+                      )}
+                      {source === "youtube" && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Iniciar Radio"
+                          onClick={() => onStartRadio(tr)}
+                        >
+                          <Radio size={14} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="icon-btn"

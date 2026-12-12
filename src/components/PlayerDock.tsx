@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import {
   Cpu,
+  FolderPlus,
+  Gauge,
   Heart,
   ListMusic,
   Maximize2,
@@ -21,21 +23,24 @@ import {
   Wallpaper,
 } from "lucide-react";
 import { formatMs } from "../api";
-import type { NowPlayingState, SoloistStatus } from "../types";
+import { audioEngine } from "../audioEngine";
+import { usePlaybackProgress } from "../playbackProgressStore";
+import type { NowPlayingState, SoloistStatus, TrackInfo } from "../types";
 
 interface Props {
   nowPlaying: NowPlayingState;
-  displayProgressMs: number;
   lyricsActive: boolean;
   queueOpen: boolean;
   spotifyConnected: boolean;
   soloistStatus: SoloistStatus | null;
   builtinReady: boolean;
   ytmFavoriteIds: Set<string>;
+  ytmRadioActive: boolean;
   sleepTimerMode: "off" | "countdown" | "end_of_track";
   sleepTimerRemainingSec: number;
   onSetSleepTimer: (mode: "off" | "countdown" | "end_of_track", minutes?: number) => void;
-  onToggleYtmFavorite: (track: NonNullable<NowPlayingState["track"]>) => void;
+  onToggleYtmFavorite: (track: TrackInfo) => void;
+  onAddToYtmPlaylist: (track: TrackInfo) => void;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -52,19 +57,22 @@ interface Props {
   onOpenFullscreen: () => void;
 }
 
+const SPEED_OPTIONS = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5];
+
 const PlayerDockInner: React.FC<Props> = ({
   nowPlaying,
-  displayProgressMs,
   lyricsActive,
   queueOpen,
   spotifyConnected,
   soloistStatus,
   builtinReady,
   ytmFavoriteIds,
+  ytmRadioActive,
   sleepTimerMode,
   sleepTimerRemainingSec,
   onSetSleepTimer,
   onToggleYtmFavorite,
+  onAddToYtmPlaylist,
   onTogglePlay,
   onPrev,
   onNext,
@@ -80,10 +88,13 @@ const PlayerDockInner: React.FC<Props> = ({
   onOpenNowPlaying,
   onOpenFullscreen,
 }) => {
+  const displayProgressMs = usePlaybackProgress();
   const [draggingPos, setDraggingPos] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
   const [prevVol, setPrevVol] = useState(80);
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+  const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(() => audioEngine.getPlaybackRate());
 
   const formatTimer = (sec: number) => {
     const m = Math.floor(sec / 60);
@@ -95,6 +106,7 @@ const PlayerDockInner: React.FC<Props> = ({
   const duration = Math.max(nowPlaying.duration_ms || track?.duration_ms || 0, 1);
   const effectivePos = draggingPos ?? Math.min(displayProgressMs, duration);
   const pct = Math.min(100, Math.max(0, (effectivePos / duration) * 100));
+  const supportsSpeed = nowPlaying.source === "local" || nowPlaying.source === "youtube";
 
   const toggleMute = () => {
     if (muted) {
@@ -126,7 +138,7 @@ const PlayerDockInner: React.FC<Props> = ({
       <div className="dock-track">
         <button
           type="button"
-          className="dock-thumb"
+          className={`dock-thumb ${nowPlaying.is_playing ? "playing" : ""}`}
           onClick={onOpenNowPlaying}
           title="Ir a Reproduciendo"
         >
@@ -140,13 +152,26 @@ const PlayerDockInner: React.FC<Props> = ({
         </button>
 
         <div className="dock-track-text">
-          <button
-            type="button"
-            className="dock-track-title"
-            onClick={onOpenNowPlaying}
-          >
-            {track ? track.title : "Sin reproducción activa"}
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+            <button
+              type="button"
+              className="dock-track-title"
+              onClick={onOpenNowPlaying}
+            >
+              {track ? track.title : "Sin reproducción activa"}
+            </button>
+            {nowPlaying.source === "youtube" && ytmRadioActive && (
+              <button
+                type="button"
+                className="radio-live-badge"
+                onClick={onToggleQueue}
+                title="Radio automática activa — clic para ver recomendaciones"
+              >
+                <Radio size={10} />
+                Radio
+              </button>
+            )}
+          </div>
           <div className="dock-track-artist">
             {track
               ? track.artist || track.album
@@ -167,18 +192,28 @@ const PlayerDockInner: React.FC<Props> = ({
           </button>
         )}
         {track && track.source === "youtube" && (
-          <button
-            type="button"
-            className={`icon-btn ${ytmFavoriteIds.has(track.id) ? "active" : ""}`}
-            onClick={() => onToggleYtmFavorite(track)}
-            title={
-              ytmFavoriteIds.has(track.id)
-                ? "Quitar de Favoritos de YouTube Music"
-                : "Guardar en Favoritos de YouTube Music"
-            }
-          >
-            <Heart size={15} fill={ytmFavoriteIds.has(track.id) ? "currentColor" : "none"} />
-          </button>
+          <>
+            <button
+              type="button"
+              className={`icon-btn ${ytmFavoriteIds.has(track.id) ? "active" : ""}`}
+              onClick={() => onToggleYtmFavorite(track)}
+              title={
+                ytmFavoriteIds.has(track.id)
+                  ? "Quitar de Favoritos de YouTube Music"
+                  : "Guardar en Favoritos de YouTube Music"
+              }
+            >
+              <Heart size={15} fill={ytmFavoriteIds.has(track.id) ? "currentColor" : "none"} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => onAddToYtmPlaylist(track)}
+              title="Guardar en una playlist de YouTube Music"
+            >
+              <FolderPlus size={15} />
+            </button>
+          </>
         )}
       </div>
 
@@ -251,8 +286,44 @@ const PlayerDockInner: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Right: Engine Badge, Lyrics, Queue, Devices, Wallpaper, Volume, Fullscreen */}
+      {/* Right: Speed, Engine Badge, Sleep Timer, Lyrics, Queue, Devices, Wallpaper, Volume, Fullscreen */}
       <div className="dock-right">
+        {supportsSpeed && (
+          <div className="sleep-timer-wrap">
+            <button
+              type="button"
+              className={`speed-pill-btn ${Math.abs(playbackRate - 1) > 0.01 ? "active" : ""}`}
+              onClick={() => {
+                setSpeedMenuOpen((o) => !o);
+                setSleepMenuOpen(false);
+              }}
+              title="Velocidad de reproducción"
+            >
+              <Gauge size={11} />
+              <span>{playbackRate}x</span>
+            </button>
+            {speedMenuOpen && (
+              <div className="sleep-timer-popover">
+                <div className="sleep-timer-title">Velocidad</div>
+                {SPEED_OPTIONS.map((rate) => (
+                  <button
+                    key={rate}
+                    type="button"
+                    className={`sleep-timer-item ${Math.abs(playbackRate - rate) < 0.01 ? "active" : ""}`}
+                    onClick={() => {
+                      setPlaybackRate(rate);
+                      audioEngine.setPlaybackRate(rate);
+                      setSpeedMenuOpen(false);
+                    }}
+                  >
+                    {rate}x {rate === 1 ? "(Normal)" : ""}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {deviceShortLabel && (
           <button
             type="button"
@@ -269,7 +340,10 @@ const PlayerDockInner: React.FC<Props> = ({
           <button
             type="button"
             className={`icon-btn ${sleepTimerMode !== "off" ? "active" : ""}`}
-            onClick={() => setSleepMenuOpen((o) => !o)}
+            onClick={() => {
+              setSleepMenuOpen((o) => !o);
+              setSpeedMenuOpen(false);
+            }}
             title="Temporizador de apagado (Sleep Timer)"
           >
             <Moon size={15} />

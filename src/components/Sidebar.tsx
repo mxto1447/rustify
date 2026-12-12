@@ -5,16 +5,18 @@ import {
   History,
   House,
   Library,
+  ListMusic,
   Music2,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
   Search,
   Settings,
   Sliders,
   Wallpaper,
   Youtube,
 } from "lucide-react";
-import type { NavTab, PlaylistSummary, SoloistStatus } from "../types";
+import type { NavTab, PlaylistSummary, SoloistStatus, YtmPlaylist } from "../types";
 
 interface Props {
   activeTab: NavTab;
@@ -25,11 +27,14 @@ interface Props {
   spotifyConnected: boolean;
   spotifyUser: string | null;
   playlists: PlaylistSummary[];
+  ytmPlaylists: YtmPlaylist[];
   selectedPlaylistId: string | null;
+  selectedYtmPlaylistId: string | null;
   soloistStatus: SoloistStatus | null;
   builtinReady: boolean;
   onSelectTab: (tab: NavTab) => void;
   onSelectPlaylist: (playlist: PlaylistSummary) => void;
+  onSelectYtmPlaylist: (playlistId: string | null) => void;
   onToggleCollapse: () => void;
 }
 
@@ -42,11 +47,14 @@ const SidebarInner: React.FC<Props> = ({
   spotifyConnected,
   spotifyUser,
   playlists,
+  ytmPlaylists,
   selectedPlaylistId,
+  selectedYtmPlaylistId,
   soloistStatus,
   builtinReady,
   onSelectTab,
   onSelectPlaylist,
+  onSelectYtmPlaylist,
   onToggleCollapse,
 }) => {
   const mainItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
@@ -92,7 +100,9 @@ const SidebarInner: React.FC<Props> = ({
             key={item.id}
             type="button"
             className={`nav-item ${
-              activeTab === item.id && !(item.id === "library" && selectedPlaylistId)
+              activeTab === item.id &&
+              !(item.id === "library" && selectedPlaylistId) &&
+              !(item.id === "youtube" && selectedYtmPlaylistId)
                 ? "active"
                 : ""
             }`}
@@ -105,33 +115,77 @@ const SidebarInner: React.FC<Props> = ({
         ))}
       </div>
 
-      {/* Direct Playlists Rail (Spotifast style) */}
-      {!collapsed && spotifyConnected && playlists.length > 0 && (
+      {/* Playlists Rail (Spotify + YouTube Music) */}
+      {!collapsed && ((spotifyConnected && playlists.length > 0) || ytmPlaylists.length > 0) && (
         <div className="sidebar-playlists">
-          <div className="nav-section-label">Playlists</div>
-          <div className="sidebar-playlist-scroll">
-            {playlists.map((pl) => {
-              const active = activeTab === "library" && selectedPlaylistId === pl.id;
-              return (
+          {spotifyConnected && playlists.length > 0 && (
+            <>
+              <div className="nav-section-label">Playlists</div>
+              <div className="sidebar-playlist-scroll">
+                {playlists.map((pl) => {
+                  const active = activeTab === "library" && selectedPlaylistId === pl.id;
+                  return (
+                    <button
+                      key={pl.id}
+                      type="button"
+                      className={`sidebar-pl-item ${active ? "active" : ""}`}
+                      onClick={() => onSelectPlaylist(pl)}
+                      title={pl.name}
+                    >
+                      <div className="sidebar-pl-thumb">
+                        {pl.cover_url ? (
+                          <img src={pl.cover_url} loading="lazy" decoding="async" alt="" />
+                        ) : (
+                          <Music2 size={12} color="var(--ink-muted)" />
+                        )}
+                      </div>
+                      <span className="sidebar-pl-name">{pl.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {ytmPlaylists.length > 0 && (
+            <>
+              <div className="nav-section-label" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingRight: 8 }}>
+                <span>Playlists YTM</span>
                 <button
-                  key={pl.id}
                   type="button"
-                  className={`sidebar-pl-item ${active ? "active" : ""}`}
-                  onClick={() => onSelectPlaylist(pl)}
-                  title={pl.name}
+                  className="icon-btn"
+                  style={{ width: 20, height: 20 }}
+                  title="Ver todas o crear playlist en YouTube Music"
+                  onClick={() => onSelectYtmPlaylist(null)}
                 >
-                  <div className="sidebar-pl-thumb">
-                    {pl.cover_url ? (
-                      <img src={pl.cover_url} loading="lazy" decoding="async" alt="" />
-                    ) : (
-                      <Music2 size={12} color="var(--ink-muted)" />
-                    )}
-                  </div>
-                  <span className="sidebar-pl-name">{pl.name}</span>
+                  <Plus size={12} />
                 </button>
-              );
-            })}
-          </div>
+              </div>
+              <div className="sidebar-playlist-scroll">
+                {ytmPlaylists.map((pl) => {
+                  const active = activeTab === "youtube" && selectedYtmPlaylistId === pl.id;
+                  return (
+                    <button
+                      key={pl.id}
+                      type="button"
+                      className={`sidebar-pl-item ${active ? "active" : ""}`}
+                      onClick={() => onSelectYtmPlaylist(pl.id)}
+                      title={`${pl.name} (${pl.tracks.length})`}
+                    >
+                      <div className="sidebar-pl-thumb">
+                        {pl.cover_url ? (
+                          <img src={pl.cover_url} loading="lazy" decoding="async" alt="" />
+                        ) : (
+                          <ListMusic size={12} color="#ff4e45" />
+                        )}
+                      </div>
+                      <span className="sidebar-pl-name">{pl.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
       )}
 

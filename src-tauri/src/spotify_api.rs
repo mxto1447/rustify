@@ -221,12 +221,12 @@ impl SpotifyClient {
         tauri_plugin_opener::open_url(&auth_url, None::<&str>)
             .map_err(|e| format!("No se pudo abrir el navegador: {}", e))?;
 
-        let code = tokio::time::timeout(Duration::from_secs(180), rx)
-            .await
+        let code_res = tokio::time::timeout(Duration::from_secs(180), rx).await;
+        server_handle.abort();
+
+        let code = code_res
             .map_err(|_| "Tiempo agotado esperando la autorización de Spotify.".to_string())?
             .map_err(|_| "Canal OAuth cerrado.".to_string())??;
-
-        server_handle.abort();
 
         let mut form_fields: Vec<(&str, &str)> = vec![
             ("grant_type", "authorization_code"),
@@ -747,6 +747,28 @@ impl SpotifyClient {
         false
     }
 
+    async fn send_with_rate_limit_retry(
+        &self,
+        build_req: impl Fn() -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        for attempt in 0..3 {
+            let resp = build_req().send().await?;
+            if resp.status().as_u16() == 429 && attempt < 2 {
+                let retry_secs = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(2)
+                    .clamp(1, 10);
+                tokio::time::sleep(Duration::from_secs(retry_secs)).await;
+                continue;
+            }
+            return Ok(resp);
+        }
+        build_req().send().await
+    }
+
     pub async fn search(&self, query: &str) -> Result<SearchResults, String> {
         let q: String = query.trim().chars().take(100).collect();
         if q.is_empty() {
@@ -761,10 +783,7 @@ impl SpotifyClient {
             urlencoding::encode(&q)
         );
         let resp = self
-            .http
-            .get(&url)
-            .bearer_auth(&token)
-            .send()
+            .send_with_rate_limit_retry(|| self.http.get(&url).bearer_auth(&token))
             .await
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
@@ -830,9 +849,15 @@ impl SpotifyClient {
         let mut list = Vec::new();
         let mut offset = 0usize;
         loop {
-            let resp = self.http.get("https://api.spotify.com/v1/me/playlists")
-                .query(&[("limit", 50usize), ("offset", offset)])
-                .bearer_auth(&token).send().await.map_err(|e| e.to_string())?;
+            let resp = self
+                .send_with_rate_limit_retry(|| {
+                    self.http
+                        .get("https://api.spotify.com/v1/me/playlists")
+                        .query(&[("limit", 50usize), ("offset", offset)])
+                        .bearer_auth(&token)
+                })
+                .await
+                .map_err(|e| e.to_string())?;
             if !resp.status().is_success() {
                 return Err(format!("No se pudieron cargar tus playlists ({}).", resp.status()));
             }
@@ -866,9 +891,15 @@ impl SpotifyClient {
         let mut tracks = Vec::new();
         let mut offset = 0;
         loop {
-            let resp = self.http.get(&url)
-                .query(&[("limit", 50usize), ("offset", offset)])
-                .bearer_auth(&token).send().await.map_err(|e| e.to_string())?;
+            let resp = self
+                .send_with_rate_limit_retry(|| {
+                    self.http
+                        .get(&url)
+                        .query(&[("limit", 50usize), ("offset", offset)])
+                        .bearer_auth(&token)
+                })
+                .await
+                .map_err(|e| e.to_string())?;
             if !resp.status().is_success() {
                 return Err(format!("Spotify no permitió leer esta playlist ({}).", resp.status()));
             }
@@ -896,10 +927,11 @@ impl SpotifyClient {
     pub async fn get_liked_tracks(&self) -> Result<Vec<TrackInfo>, String> {
         let token = self.valid_access_token().await?;
         let resp = self
-            .http
-            .get("https://api.spotify.com/v1/me/tracks?limit=50")
-            .bearer_auth(&token)
-            .send()
+            .send_with_rate_limit_retry(|| {
+                self.http
+                    .get("https://api.spotify.com/v1/me/tracks?limit=50")
+                    .bearer_auth(&token)
+            })
             .await
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
@@ -921,10 +953,11 @@ impl SpotifyClient {
     pub async fn get_recently_played(&self) -> Result<Vec<TrackInfo>, String> {
         let token = self.valid_access_token().await?;
         let resp = self
-            .http
-            .get("https://api.spotify.com/v1/me/player/recently-played?limit=30")
-            .bearer_auth(&token)
-            .send()
+            .send_with_rate_limit_retry(|| {
+                self.http
+                    .get("https://api.spotify.com/v1/me/player/recently-played?limit=30")
+                    .bearer_auth(&token)
+            })
             .await
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
@@ -946,10 +979,11 @@ impl SpotifyClient {
     pub async fn get_top_tracks(&self) -> Result<Vec<TrackInfo>, String> {
         let token = self.valid_access_token().await?;
         let resp = self
-            .http
-            .get("https://api.spotify.com/v1/me/top/tracks?limit=16&time_range=short_term")
-            .bearer_auth(&token)
-            .send()
+            .send_with_rate_limit_retry(|| {
+                self.http
+                    .get("https://api.spotify.com/v1/me/top/tracks?limit=16&time_range=short_term")
+                    .bearer_auth(&token)
+            })
             .await
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
@@ -967,10 +1001,11 @@ impl SpotifyClient {
     pub async fn get_queue(&self) -> Result<QueueState, String> {
         let token = self.valid_access_token().await?;
         let resp = self
-            .http
-            .get("https://api.spotify.com/v1/me/player/queue")
-            .bearer_auth(&token)
-            .send()
+            .send_with_rate_limit_retry(|| {
+                self.http
+                    .get("https://api.spotify.com/v1/me/player/queue")
+                    .bearer_auth(&token)
+            })
             .await
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
@@ -1018,10 +1053,11 @@ impl SpotifyClient {
     pub async fn get_devices(&self) -> Result<Vec<ConnectDevice>, String> {
         let token = self.valid_access_token().await?;
         let resp = self
-            .http
-            .get("https://api.spotify.com/v1/me/player/devices")
-            .bearer_auth(&token)
-            .send()
+            .send_with_rate_limit_retry(|| {
+                self.http
+                    .get("https://api.spotify.com/v1/me/player/devices")
+                    .bearer_auth(&token)
+            })
             .await
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {

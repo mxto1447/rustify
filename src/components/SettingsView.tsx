@@ -668,32 +668,64 @@ export const SettingsView: React.FC<Props> = ({
 
       {/* Sistema y Atajos */}
       <div className="glass-panel">
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 15 }}>
             <Power size={16} color="var(--accent)" />
-            Sistema y Atajos de teclado
+            Sistema, Bandeja y Atajos de teclado
           </div>
-          <button
-            type="button"
-            className={`glass-btn ${autostart ? "primary" : ""}`}
-            onClick={async () => {
-              const next = !autostart;
-              try {
-                await api.setAutostartEnabled(next);
-                setAutostart(next);
-                onUpdateSettings({ open_at_login: next });
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className={`glass-btn ${settings.minimize_to_tray ? "primary" : ""}`}
+              onClick={() => {
+                const next = !settings.minimize_to_tray;
+                onUpdateSettings({ minimize_to_tray: next });
                 onShowToast(
                   next
-                    ? "Rustify se iniciará al encender Windows"
-                    : "Inicio automático desactivado"
+                    ? "Cerrar ventana ocultará Rustify en la bandeja del sistema"
+                    : "Cerrar ventana cerrará la aplicación completamente"
                 );
-              } catch (e) {
-                onShowToast(String(e));
-              }
-            }}
-          >
-            Iniciar con Windows: {autostart ? "Sí" : "No"}
-          </button>
+              }}
+            >
+              Minimizar a bandeja: {settings.minimize_to_tray ? "Sí" : "No"}
+            </button>
+            <button
+              type="button"
+              className={`glass-btn ${settings.ytm_auto_radio ? "primary" : ""}`}
+              onClick={() => {
+                const next = !settings.ytm_auto_radio;
+                onUpdateSettings({ ytm_auto_radio: next });
+                onShowToast(
+                  next
+                    ? "Auto-Radio por recomendación activada en YouTube Music"
+                    : "Auto-Radio de YouTube Music desactivada"
+                );
+              }}
+            >
+              Auto-Radio YTM: {settings.ytm_auto_radio ? "Activa" : "Manual"}
+            </button>
+            <button
+              type="button"
+              className={`glass-btn ${autostart ? "primary" : ""}`}
+              onClick={async () => {
+                const next = !autostart;
+                try {
+                  await api.setAutostartEnabled(next);
+                  setAutostart(next);
+                  onUpdateSettings({ open_at_login: next });
+                  onShowToast(
+                    next
+                      ? "Rustify se iniciará al encender Windows"
+                      : "Inicio automático desactivado"
+                  );
+                } catch (e) {
+                  onShowToast(String(e));
+                }
+              }}
+            >
+              Iniciar con Windows: {autostart ? "Sí" : "No"}
+            </button>
+          </div>
         </div>
         <div
           style={{

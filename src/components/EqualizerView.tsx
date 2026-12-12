@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { RotateCcw, Save, Sliders, X } from "lucide-react";
+import { Info, RotateCcw, Save, Sliders, X } from "lucide-react";
 import { api } from "../api";
 import { audioEngine, EQ_FREQUENCIES, EQ_PRESETS } from "../audioEngine";
 import type { EqProfile } from "../types";
@@ -9,6 +9,7 @@ interface Props {
   eqPreset: string;
   eqBands: number[];
   visualizerStyle: "bars" | "wave" | "halo" | "off";
+  activeSource?: string;
   onChangeEq: (enabled: boolean, preset: string, bands: number[]) => void;
   onChangeVisualizer: (style: "bars" | "wave" | "halo" | "off") => void;
 }
@@ -22,6 +23,7 @@ const EqualizerViewInner: React.FC<Props> = ({
   eqPreset,
   eqBands,
   visualizerStyle,
+  activeSource = "none",
   onChangeEq,
   onChangeVisualizer,
 }) => {
@@ -92,6 +94,26 @@ const EqualizerViewInner: React.FC<Props> = ({
             <Sliders size={14} />
             {eqEnabled ? "EQ Activado" : "EQ Desactivado"}
           </button>
+        </div>
+      </div>
+
+      {/* Scope Info Banner */}
+      <div className="glass-panel eq-scope-banner" style={{ marginBottom: 16 }}>
+        <Info size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
+        <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", lineHeight: 1.45 }}>
+          {activeSource === "local" || activeSource === "youtube" ? (
+            <span>
+              <strong style={{ color: "var(--ink-primary)" }}>Procesamiento en vivo activo:</strong>{" "}
+              el ecualizador Web Audio de 10 bandas, preamplificador y velocidad están actuando directamente sobre el audio de{" "}
+              {activeSource === "youtube" ? "YouTube Music" : "tu música local"}.
+            </span>
+          ) : (
+            <span>
+              <strong style={{ color: "var(--ink-primary)" }}>Alcance del ecualizador:</strong>{" "}
+              las 10 bandas, el preamplificador y la velocidad procesan en tiempo real pistas de{" "}
+              <strong>YouTube Music</strong> y <strong>Música Local</strong>. Con Spotify Soloist el audio se envía en modo Bit-Perfect y se muestra el visualizador ambiental.
+            </span>
+          )}
         </div>
       </div>
 

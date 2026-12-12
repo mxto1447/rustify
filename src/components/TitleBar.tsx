@@ -4,6 +4,7 @@ import { isTauriRuntime } from "../api";
 import {
   ArrowUpCircle,
   Command,
+  Keyboard,
   Maximize2,
   Minimize2,
   Minus,
@@ -27,6 +28,7 @@ interface Props {
   onToggleMiniPlayer: () => void;
   onOpenSearch: () => void;
   onOpenCommandPalette: () => void;
+  onOpenShortcuts: () => void;
   onOpenWallpaper: () => void;
   onOpenChangelog: () => void;
 }
@@ -41,6 +43,7 @@ const TitleBarInner: React.FC<Props> = ({
   onToggleMiniPlayer,
   onOpenSearch,
   onOpenCommandPalette,
+  onOpenShortcuts,
   onOpenWallpaper,
   onOpenChangelog,
 }) => {
@@ -136,6 +139,14 @@ const TitleBarInner: React.FC<Props> = ({
           title="Paleta de comandos rápida (Ctrl P)"
         >
           <Command size={13} />
+        </button>
+        <button
+          type="button"
+          className="win-btn"
+          onClick={onOpenShortcuts}
+          title="Guía de atajos de teclado (?)"
+        >
+          <Keyboard size={13} />
         </button>
         <button
           type="button"

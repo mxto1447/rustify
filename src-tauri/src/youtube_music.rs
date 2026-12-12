@@ -924,27 +924,36 @@ pub async fn get_track_radio(video_id: &str) -> Result<Vec<TrackInfo>, String> {
         return Ok(Vec::new());
     }
 
-    let body = json!({
-        "context": web_remix_context(),
-        "videoId": vid,
-        "playlistId": format!("RDAMVM{}", vid),
-        "enablePersistentPlaylistPanel": true,
-        "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"
-    });
-    let root = innertube_post("next", body).await?;
-
-    let mut raw = Vec::new();
-    walk_collect_panel_tracks(&root, &mut raw);
-
     let mut seen = HashSet::new();
     seen.insert(vid.to_string());
     let mut tracks = Vec::new();
-    for tr in raw {
-        if seen.insert(tr.id.clone()) {
-            tracks.push(tr);
-            if tracks.len() >= 25 {
-                break;
+
+    for playlist_id in [format!("RDAMVM{}", vid), format!("RD{}", vid)] {
+        let body = json!({
+            "context": web_remix_context(),
+            "videoId": vid,
+            "playlistId": playlist_id,
+            "enablePersistentPlaylistPanel": true,
+            "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"
+        });
+        if let Ok(root) = innertube_post("next", body).await {
+            let mut raw = Vec::new();
+            walk_collect_panel_tracks(&root, &mut raw);
+            for mut tr in raw {
+                if tr.title.trim().is_empty() {
+                    continue;
+                }
+                tr.source = "youtube".to_string();
+                if seen.insert(tr.id.clone()) {
+                    tracks.push(tr);
+                    if tracks.len() >= 25 {
+                        return Ok(tracks);
+                    }
+                }
             }
+        }
+        if tracks.len() >= 6 {
+            break;
         }
     }
     Ok(tracks)
