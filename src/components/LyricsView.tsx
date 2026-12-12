@@ -1,12 +1,12 @@
 import React, { useEffect, useRef } from "react";
 import { Mic2, Music2 } from "lucide-react";
+import { usePlaybackProgress } from "../playbackProgressStore";
 import type { LyricsResponse, TrackInfo } from "../types";
 
 interface Props {
   track: TrackInfo | null;
   lyrics: LyricsResponse | null;
   loading: boolean;
-  progressMs: number;
   romanizationEnabled: boolean;
   onToggleRomanization: () => void;
   onSeek: (ms: number) => void;
@@ -16,11 +16,11 @@ export const LyricsView: React.FC<Props> = ({
   track,
   lyrics,
   loading,
-  progressMs,
   romanizationEnabled,
   onToggleRomanization,
   onSeek,
 }) => {
+  const progressMs = usePlaybackProgress();
   const activeRef = useRef<HTMLDivElement | null>(null);
 
   const activeIdx = (() => {

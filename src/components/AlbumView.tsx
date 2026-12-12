@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ArrowLeft, Disc3, Image, ListPlus, Play, Shuffle } from "lucide-react";
+import { ArrowLeft, Disc3, FolderPlus, Image, ListPlus, Play, Shuffle } from "lucide-react";
 import { api, formatMs } from "../api";
 import type { AlbumPage, TrackInfo } from "../types";
 
@@ -10,6 +10,7 @@ interface Props {
   onBack: () => void;
   onPlayTrack: (track: TrackInfo, contextUri?: string, upcoming?: TrackInfo[]) => void;
   onAddToQueue: (track: TrackInfo) => void;
+  onAddToYtmPlaylist?: (track: TrackInfo) => void;
   onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
   onOpenCoverLightbox: (url: string, title: string, subtitle: string) => void;
 }
@@ -21,6 +22,7 @@ export const AlbumView: React.FC<Props> = ({
   onBack,
   onPlayTrack,
   onAddToQueue,
+  onAddToYtmPlaylist,
   onOpenArtist,
   onOpenCoverLightbox,
 }) => {
@@ -165,6 +167,16 @@ export const AlbumView: React.FC<Props> = ({
                   {tr.duration_ms > 0 ? formatMs(tr.duration_ms) : ""}
                 </div>
                 <div className="track-actions">
+                  {source === "youtube" && onAddToYtmPlaylist && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Añadir a playlist de YouTube Music"
+                      onClick={() => onAddToYtmPlaylist(tr)}
+                    >
+                      <FolderPlus size={14} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="icon-btn"

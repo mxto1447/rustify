@@ -91,6 +91,8 @@ export interface AppSettings {
   listenbrainz_token: string;
   maloja_url: string;
   maloja_api_key: string;
+  minimize_to_tray: boolean;
+  ytm_auto_radio: boolean;
 }
 
 export interface RgbColor {
@@ -186,6 +188,7 @@ export interface LyricsResponse {
 export interface BootstrapInfo {
   current_version: string;
   media_server_port: number;
+  media_server_token: string;
   settings: AppSettings;
   spotify_connected: boolean;
   spotify_user: string | null;
@@ -299,6 +302,28 @@ export interface ScrobbleStatus {
   listenbrainz_configured: boolean;
   maloja_configured: boolean;
   last_scrobble: string | null;
+}
+
+export interface YtmPlaylist {
+  id: string;
+  name: string;
+  description: string;
+  cover_url: string | null;
+  created_at_epoch: number;
+  updated_at_epoch: number;
+  last_played_epoch: number | null;
+  tracks: TrackInfo[];
+}
+
+export interface RecentPlaylistEntry {
+  id: string;
+  uri: string;
+  name: string;
+  subtitle: string;
+  cover_url: string | null;
+  track_count: number;
+  source: "spotify_api" | "youtube" | string;
+  played_at_epoch: number;
 }
 
 export type NavTab =

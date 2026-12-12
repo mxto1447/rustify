@@ -1,40 +1,173 @@
+use crate::config;
+use crate::models::{AppSettings, WallpaperItem};
 use axum::{
     body::Body,
     extract::{Path as AxumPath, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Router,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use rand::RngCore;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct MediaServerState {
+    pub auth_token: Arc<String>,
     pub wallpaper_folders: Arc<RwLock<HashMap<String, PathBuf>>>,
+    pub allowed_roots: Arc<RwLock<Vec<PathBuf>>>,
+    pub allowed_files: Arc<RwLock<Vec<PathBuf>>>,
+}
+
+impl Default for MediaServerState {
+    fn default() -> Self {
+        let mut bytes = [0u8; 24];
+        rand::thread_rng().fill_bytes(&mut bytes);
+        Self {
+            auth_token: Arc::new(URL_SAFE_NO_PAD.encode(bytes)),
+            wallpaper_folders: Arc::new(RwLock::new(HashMap::new())),
+            allowed_roots: Arc::new(RwLock::new(Vec::new())),
+            allowed_files: Arc::new(RwLock::new(Vec::new())),
+        }
+    }
+}
+
+fn canonical_or_clean(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+impl MediaServerState {
+    pub fn sync_allowed_paths(&self, settings: &AppSettings, wallpaper_items: &[WallpaperItem]) {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        let mut files: Vec<PathBuf> = Vec::new();
+
+        roots.push(canonical_or_clean(&config::local_covers_dir()));
+
+        for dir_str in &settings.local_music_dirs {
+            let trimmed = dir_str.trim();
+            if !trimmed.is_empty() {
+                roots.push(canonical_or_clean(Path::new(trimmed)));
+            }
+        }
+
+        if let Some(ref custom) = settings.wallpaper.custom_file_path {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                files.push(canonical_or_clean(Path::new(trimmed)));
+            }
+        }
+
+        if let Ok(mut map) = self.wallpaper_folders.write() {
+            if !wallpaper_items.is_empty() {
+                map.clear();
+                map.reserve(wallpaper_items.len());
+                for item in wallpaper_items {
+                    let folder = PathBuf::from(&item.folder_path);
+                    map.insert(item.id.clone(), folder.clone());
+                    roots.push(canonical_or_clean(&folder));
+                    if let Some(ref p) = item.preview_path {
+                        files.push(canonical_or_clean(Path::new(p)));
+                    }
+                    if let Some(ref p) = item.animated_preview_path {
+                        files.push(canonical_or_clean(Path::new(p)));
+                    }
+                }
+            } else {
+                for folder in map.values() {
+                    roots.push(canonical_or_clean(folder));
+                }
+            }
+        }
+
+        if let Ok(mut guard) = self.allowed_roots.write() {
+            *guard = roots;
+        }
+        if let Ok(mut guard) = self.allowed_files.write() {
+            *guard = files;
+        }
+    }
+
+    pub fn is_authorized(&self, query_token: Option<&str>, headers: &HeaderMap) -> bool {
+        let header_tok = headers
+            .get("x-rustify-token")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim);
+        let provided = query_token.map(str::trim).or(header_tok);
+        matches!(provided, Some(tok) if tok == self.auth_token.as_str())
+    }
+
+    pub fn is_path_allowed(&self, path: &Path) -> bool {
+        let Ok(canon) = std::fs::canonicalize(path) else {
+            return false;
+        };
+        if let Ok(roots) = self.allowed_roots.read() {
+            if roots.iter().any(|root| canon.starts_with(root)) {
+                return true;
+            }
+        }
+        if let Ok(files) = self.allowed_files.read() {
+            if files.iter().any(|allowed| *allowed == canon) {
+                return true;
+            }
+        }
+        if let Ok(folders) = self.wallpaper_folders.read() {
+            for folder in folders.values() {
+                if let Ok(canon_folder) = std::fs::canonicalize(folder) {
+                    if canon.starts_with(&canon_folder) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
 }
 
 #[derive(Deserialize)]
 struct FileQuery {
     path: String,
+    token: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 struct LiveFrameQuery {
     blur: Option<u32>,
     etag: Option<String>,
+    token: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct TokenQuery {
+    token: Option<String>,
 }
 
 const STREAM_CHUNK_SIZE: usize = 32 * 1024; // 32 KB streaming chunks -> near-zero RAM footprint
 
+fn is_allowed_origin(origin: &HeaderValue) -> bool {
+    let Ok(raw) = origin.to_str() else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "http://tauri.localhost"
+            | "https://tauri.localhost"
+            | "tauri://localhost"
+            | "http://localhost:1420"
+            | "http://127.0.0.1:1420"
+    ) || lower.starts_with("http://127.0.0.1:")
+}
+
 pub async fn start_media_server(state: MediaServerState) -> Result<u16, String> {
     let cors = CorsLayer::new()
-        .allow_origin(Any)
+        .allow_origin(AllowOrigin::predicate(|origin, _| is_allowed_origin(origin)))
         .allow_methods(Any)
         .allow_headers(Any)
         .expose_headers(Any);
@@ -63,9 +196,13 @@ pub async fn start_media_server(state: MediaServerState) -> Result<u16, String> 
 }
 
 async fn serve_live_frame(
+    State(state): State<MediaServerState>,
     Query(q): Query<LiveFrameQuery>,
     headers: HeaderMap,
 ) -> Response {
+    if !state.is_authorized(q.token.as_deref(), &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if !crate::perf::is_window_visible() {
         return StatusCode::NO_CONTENT.into_response();
     }
@@ -110,8 +247,18 @@ async fn serve_live_frame(
     }
 }
 
-async fn serve_local_file(Query(q): Query<FileQuery>, headers: HeaderMap) -> Response {
+async fn serve_local_file(
+    State(state): State<MediaServerState>,
+    Query(q): Query<FileQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_authorized(q.token.as_deref(), &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let path = PathBuf::from(&q.path);
+    if !state.is_path_allowed(&path) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     stream_file_with_range(&path, &headers).await
 }
 
@@ -139,9 +286,15 @@ fn compute_upstream_range(client_range: Option<&str>, content_length: Option<u64
 }
 
 async fn serve_ytm_stream(
+    State(state): State<MediaServerState>,
     AxumPath(video_id): AxumPath<String>,
+    Query(q): Query<TokenQuery>,
     headers: HeaderMap,
 ) -> Response {
+    if !state.is_authorized(q.token.as_deref(), &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
     let client_range = headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
@@ -232,7 +385,16 @@ async fn serve_web_wallpaper_file(
     }
 
     let full_path = base_dir.join(clean);
-    stream_file_with_range(&full_path, &headers).await
+    let (Ok(canon_base), Ok(canon_full)) =
+        (std::fs::canonicalize(&base_dir), std::fs::canonicalize(&full_path))
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !canon_full.starts_with(&canon_base) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    stream_file_with_range(&canon_full, &headers).await
 }
 
 fn bounded_file_stream(file: File, remaining: u64) -> Body {
@@ -322,7 +484,7 @@ async fn stream_file_with_range(path: &Path, headers: &HeaderMap) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_upstream_range;
+    use super::*;
 
     #[test]
     fn compute_upstream_range_respects_missing_and_open_ranges() {
@@ -339,5 +501,33 @@ mod tests {
             compute_upstream_range(Some("bytes=0-65535"), Some(2_500_000)),
             Some("bytes=0-65535".to_string())
         );
+    }
+
+    #[test]
+    fn media_server_enforces_token_and_path_whitelist() {
+        let state = MediaServerState::default();
+        let headers = HeaderMap::new();
+        assert!(!state.is_authorized(None, &headers));
+        assert!(!state.is_authorized(Some("wrong-token"), &headers));
+        assert!(state.is_authorized(Some(state.auth_token.as_str()), &headers));
+
+        let temp_root = std::env::temp_dir().join(format!("rustify-media-test-{}", std::process::id()));
+        let allowed_dir = temp_root.join("music");
+        let outside_dir = temp_root.join("secrets");
+        let _ = std::fs::create_dir_all(&allowed_dir);
+        let _ = std::fs::create_dir_all(&outside_dir);
+        let ok_file = allowed_dir.join("song.mp3");
+        let bad_file = outside_dir.join("tokens.json");
+        std::fs::write(&ok_file, b"mp3").unwrap();
+        std::fs::write(&bad_file, b"secret").unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.local_music_dirs = vec![allowed_dir.to_string_lossy().to_string()];
+        state.sync_allowed_paths(&settings, &[]);
+
+        assert!(state.is_path_allowed(&ok_file));
+        assert!(!state.is_path_allowed(&bad_file));
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }

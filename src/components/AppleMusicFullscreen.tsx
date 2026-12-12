@@ -20,12 +20,12 @@ import {
   Wallpaper,
 } from "lucide-react";
 import { formatMs } from "../api";
+import { usePlaybackProgress } from "../playbackProgressStore";
 import type { LyricsResponse, NowPlayingState } from "../types";
 
 interface Props {
   open: boolean;
   nowPlaying: NowPlayingState;
-  displayProgressMs: number;
   lyrics: LyricsResponse | null;
   lyricsLoading: boolean;
   romanizationEnabled: boolean;
@@ -46,7 +46,6 @@ interface Props {
 export const AppleMusicFullscreen: React.FC<Props> = ({
   open,
   nowPlaying,
-  displayProgressMs,
   lyrics,
   lyricsLoading,
   romanizationEnabled,
@@ -63,6 +62,7 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
   onToggleLike,
   onToggleQueue,
 }) => {
+  const displayProgressMs = usePlaybackProgress();
   const [showLyrics, setShowLyrics] = useState(true);
   const [bgMode, setBgMode] = useState<"artwork" | "wallpaper">("artwork");
   const [draggingPos, setDraggingPos] = useState<number | null>(null);

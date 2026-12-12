@@ -1,23 +1,34 @@
-import React from "react";
+import React, { useMemo } from "react";
 import {
   Clock,
   Cpu,
   Flame,
   Heart,
+  ListMusic,
   ListPlus,
   Music2,
   Play,
   Radio,
+  RefreshCw,
   Search,
   Settings,
+  Youtube,
 } from "lucide-react";
 import { formatMs } from "../api";
-import type { PlaylistSummary, SoloistStatus, TrackInfo } from "../types";
+import type {
+  PlaylistSummary,
+  RecentPlaylistEntry,
+  SoloistStatus,
+  TrackInfo,
+  YtmPlaylist,
+} from "../types";
 
 interface Props {
   spotifyConnected: boolean;
   spotifyUser: string | null;
   playlists: PlaylistSummary[];
+  ytmPlaylists: YtmPlaylist[];
+  recentPlaylists: RecentPlaylistEntry[];
   recentTracks: TrackInfo[];
   topTracks: TrackInfo[];
   likedTracks: TrackInfo[];
@@ -28,6 +39,10 @@ interface Props {
   onPlayTrack: (track: TrackInfo, contextUri?: string, upcoming?: TrackInfo[]) => void;
   onAddToQueue: (track: TrackInfo) => void;
   onOpenPlaylist: (playlist: PlaylistSummary) => void;
+  onPlayPlaylist: (playlist: PlaylistSummary) => void;
+  onOpenYtmPlaylist: (playlistId: string) => void;
+  onPlayYtmPlaylist: (playlist: YtmPlaylist) => void;
+  onRefreshRecent: () => void;
   onOpenLiked: () => void;
   onOpenSearch: () => void;
   onOpenSettings: () => void;
@@ -39,6 +54,8 @@ const HomeViewInner: React.FC<Props> = ({
   spotifyConnected,
   spotifyUser,
   playlists,
+  ytmPlaylists,
+  recentPlaylists,
   recentTracks,
   topTracks,
   likedTracks,
@@ -49,6 +66,10 @@ const HomeViewInner: React.FC<Props> = ({
   onPlayTrack,
   onAddToQueue,
   onOpenPlaylist,
+  onPlayPlaylist,
+  onOpenYtmPlaylist,
+  onPlayYtmPlaylist,
+  onRefreshRecent,
   onOpenLiked,
   onOpenSearch,
   onOpenSettings,
@@ -78,6 +99,71 @@ const HomeViewInner: React.FC<Props> = ({
         ? recentTracks.slice(0, 8)
         : localTracks.slice(0, 8);
 
+  // Order quick-play Spotify tiles prioritizing recently played playlists
+  const quickPlaylists = useMemo(() => {
+    const recentOrder = new Map<string, number>();
+    recentPlaylists.forEach((rp, idx) => {
+      if (rp.source === "spotify_api") {
+        recentOrder.set(rp.id, idx);
+      }
+    });
+    return [...playlists]
+      .sort((a, b) => {
+        const ra = recentOrder.get(a.id);
+        const rb = recentOrder.get(b.id);
+        if (ra !== undefined && rb !== undefined) return ra - rb;
+        if (ra !== undefined) return -1;
+        if (rb !== undefined) return 1;
+        return 0;
+      })
+      .slice(0, 5);
+  }, [playlists, recentPlaylists]);
+
+  const handleOpenRecentPlaylist = (entry: RecentPlaylistEntry) => {
+    if (entry.source === "youtube") {
+      onOpenYtmPlaylist(entry.id);
+      return;
+    }
+    const found = playlists.find((p) => p.id === entry.id);
+    if (found) {
+      onOpenPlaylist(found);
+    } else {
+      onOpenPlaylist({
+        id: entry.id,
+        uri: entry.uri,
+        name: entry.name,
+        description: "",
+        cover_url: entry.cover_url,
+        track_count: entry.track_count,
+        owner: entry.subtitle || "Spotify",
+      });
+    }
+  };
+
+  const handlePlayRecentPlaylist = (entry: RecentPlaylistEntry) => {
+    if (entry.source === "youtube") {
+      const ytmPl = ytmPlaylists.find((p) => p.id === entry.id);
+      if (ytmPl) {
+        onPlayYtmPlaylist(ytmPl);
+      } else {
+        onOpenYtmPlaylist(entry.id);
+      }
+      return;
+    }
+    const found = playlists.find((p) => p.id === entry.id);
+    onPlayPlaylist(
+      found ?? {
+        id: entry.id,
+        uri: entry.uri,
+        name: entry.name,
+        description: "",
+        cover_url: entry.cover_url,
+        track_count: entry.track_count,
+        owner: entry.subtitle || "Spotify",
+      }
+    );
+  };
+
   return (
     <div className="home-view">
       {/* Top Greeting & Live Engine Badge */}
@@ -88,8 +174,8 @@ const HomeViewInner: React.FC<Props> = ({
           </h1>
           <p className="home-sub">
             {spotifyConnected
-              ? "Tu biblioteca completa, reproducción local en Rust y tus fondos de Wallpaper Engine."
-              : "Explora tu música local o conecta tu cuenta de Spotify en Ajustes."}
+              ? "Tu biblioteca completa, playlists de YouTube Music, radio inteligente y fondos de Wallpaper Engine."
+              : "Explora tu música local, YouTube Music o conecta tu cuenta de Spotify en Ajustes."}
           </p>
         </div>
 
@@ -122,7 +208,7 @@ const HomeViewInner: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Quick-Play Compact 2x3 Tiles (Spotifast / Spotify signature shelf) */}
+      {/* Quick-Play Compact 2x3 Tiles */}
       {spotifyConnected && (
         <section className="home-section">
           <div className="quick-tiles-grid">
@@ -146,7 +232,7 @@ const HomeViewInner: React.FC<Props> = ({
               )}
             </div>
 
-            {playlists.slice(0, 5).map((pl) => (
+            {quickPlaylists.map((pl) => (
               <div
                 key={pl.id}
                 className="quick-tile"
@@ -168,25 +254,66 @@ const HomeViewInner: React.FC<Props> = ({
                   title={`Reproducir ${pl.name}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onPlayTrack(
-                      {
-                        id: pl.id,
-                        uri: pl.uri,
-                        title: pl.name,
-                        artist: pl.owner,
-                        album: "",
-                        duration_ms: 0,
-                        cover_url: pl.cover_url,
-                        source: "spotify_api",
-                        local_path: null,
-                        explicit: false,
-                      },
-                      pl.uri
-                    );
+                    onPlayPlaylist(pl);
                   }}
                 >
                   <Play size={15} fill="currentColor" style={{ marginLeft: 1 }} />
                 </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Recently Played Playlists (Spotify + YouTube Music, live-updated) */}
+      {recentPlaylists.length > 0 && (
+        <section className="home-section">
+          <div className="section-head">
+            <div className="section-title-wrap">
+              <ListMusic size={16} color="var(--accent)" />
+              <h2 className="section-heading">Playlists escuchadas recientemente</h2>
+            </div>
+            <button type="button" className="section-link" onClick={onRefreshRecent}>
+              <RefreshCw size={12} />
+              Actualizar
+            </button>
+          </div>
+
+          <div className="album-shelf">
+            {recentPlaylists.slice(0, 8).map((rp) => (
+              <div
+                key={`${rp.source}-${rp.id}`}
+                className="album-card recent-pl-card"
+                role="button"
+                tabIndex={0}
+                onClick={() => handleOpenRecentPlaylist(rp)}
+              >
+                <div className="album-card-art">
+                  {rp.cover_url ? (
+                    <img src={rp.cover_url} loading="lazy" decoding="async" alt={rp.name} />
+                  ) : (
+                    <ListMusic size={28} color="var(--ink-muted)" />
+                  )}
+                  <span className={`source-chip ${rp.source === "youtube" ? "ytm" : "sp"}`}>
+                    {rp.source === "youtube" ? <Youtube size={10} /> : null}
+                    {rp.source === "youtube" ? "YTM" : "Spotify"}
+                  </span>
+                  <button
+                    type="button"
+                    className="album-card-play"
+                    title={`Reproducir ${rp.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handlePlayRecentPlaylist(rp);
+                    }}
+                  >
+                    <Play size={16} fill="currentColor" style={{ marginLeft: 1 }} />
+                  </button>
+                </div>
+                <div className="track-name">{rp.name}</div>
+                <div className="track-sub">
+                  {rp.track_count > 0 ? `${rp.track_count} canciones` : rp.subtitle || "Playlist"}
+                </div>
               </div>
             ))}
           </div>
@@ -330,24 +457,32 @@ const HomeViewInner: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Recently Played Horizontal Cards */}
-      {recentTracks.length > 0 && topTracks.length > 0 && (
+      {/* Recently Played Tracks Shelf (always visible when recentTracks exist) */}
+      {recentTracks.length > 0 && (
         <section className="home-section">
           <div className="section-head">
             <div className="section-title-wrap">
               <Clock size={16} color="var(--ink-secondary)" />
               <h2 className="section-heading">Escuchado recientemente</h2>
             </div>
+            <button type="button" className="section-link" onClick={onRefreshRecent}>
+              <RefreshCw size={12} />
+              Sincronizar
+            </button>
           </div>
 
           <div className="album-shelf">
-            {recentTracks.slice(0, 6).map((tr, idx) => (
+            {recentTracks.slice(0, 8).map((tr, idx) => (
               <button
                 key={`rec-${tr.id}-${idx}`}
                 type="button"
                 className="album-card"
                 onClick={() =>
-                  onPlayTrack(tr, undefined, recentTracks.slice(idx + 1))
+                  onPlayTrack(
+                    tr,
+                    undefined,
+                    tr.source === "youtube" ? undefined : recentTracks.slice(idx + 1)
+                  )
                 }
               >
                 <div className="album-card-art">

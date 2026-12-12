@@ -54,7 +54,7 @@ pub fn save_profile(profile: EqProfile) -> Result<(), String> {
     };
     let file = config::eq_profiles_dir().join(format!("{}.json", sanitize_profile_filename(name)));
     let json = serde_json::to_string_pretty(&normalized).map_err(|e| e.to_string())?;
-    fs::write(file, json).map_err(|e| e.to_string())
+    config::write_atomic(&file, json.as_bytes())
 }
 
 pub fn delete_profile(name: &str) -> Result<(), String> {

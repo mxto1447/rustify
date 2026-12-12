@@ -22,4 +22,6 @@ jobs:
           bun-version: 1.4.0
       - run: bun install --frozen-lockfile
       - run: bun run scripts/version.mjs --check
+      - run: bun test
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
       - run: bun run tauri build --no-bundle -- --locked

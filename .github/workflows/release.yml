@@ -53,6 +53,12 @@ jobs:
           if (-not (Test-Path $exe) -or $installers.Count -ne 1) { throw "Falta el ejecutable o no hay exactamente un instalador NSIS." }
           Copy-Item $exe release-assets\rustify.exe
           Copy-Item $installers[0].FullName release-assets\
+          $sumLines = @()
+          foreach ($f in @("rustify.exe", $installers[0].Name)) {
+            $h = (Get-FileHash (Join-Path "release-assets" $f) -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sumLines += "$h  $f"
+          }
+          Set-Content -Path "release-assets\SHA256SUMS.txt" -Value $sumLines -Encoding ASCII
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rustify-windows-release
@@ -90,6 +96,6 @@ jobs:
             exit 0
           }
           $installers = @(Get-ChildItem "release-assets\*-setup.exe" -File)
-          if (-not (Test-Path "release-assets\rustify.exe" -PathType Leaf) -or $installers.Count -ne 1 -or -not (Test-Path "release-assets\notes.md" -PathType Leaf)) { throw "Faltan artefactos o notas." }
-          gh release create $env:GITHUB_REF_NAME "release-assets\rustify.exe" $installers[0].FullName --verify-tag --title "Rustify $env:GITHUB_REF_NAME" --notes-file release-assets\notes.md
+          if (-not (Test-Path "release-assets\rustify.exe" -PathType Leaf) -or $installers.Count -ne 1 -or -not (Test-Path "release-assets\notes.md" -PathType Leaf) -or -not (Test-Path "release-assets\SHA256SUMS.txt" -PathType Leaf)) { throw "Faltan artefactos, checksums o notas." }
+          gh release create $env:GITHUB_REF_NAME "release-assets\rustify.exe" $installers[0].FullName "release-assets\SHA256SUMS.txt" --verify-tag --title "Rustify $env:GITHUB_REF_NAME" --notes-file release-assets\notes.md
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

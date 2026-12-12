@@ -29,6 +29,7 @@ interface Props {
   onAddToQueue: (track: TrackInfo) => void;
   onAddLocalFolder: (folder: string) => void;
   onRescanLocal: () => void;
+  onRefreshPlaylists?: (playlists: PlaylistSummary[]) => void;
   onOpenSettings: () => void;
   onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
@@ -47,6 +48,7 @@ const LibraryViewInner: React.FC<Props> = ({
   onAddToQueue,
   onAddLocalFolder,
   onRescanLocal,
+  onRefreshPlaylists,
   onOpenSettings,
   onOpenArtist,
   onOpenAlbum,
@@ -89,7 +91,10 @@ const LibraryViewInner: React.FC<Props> = ({
           if (!cancelled) setTracks(res);
         } else if (section === "playlists") {
           const res = await api.spotifyGetPlaylists();
-          if (!cancelled) setPlaylists(res);
+          if (!cancelled) {
+            setPlaylists(res);
+            onRefreshPlaylists?.(res);
+          }
         } else {
           const res = await (section === "liked" ? api.spotifyGetLikedTracks() : api.spotifyGetRecentlyPlayed());
           if (!cancelled) setTracks(res);
@@ -100,9 +105,14 @@ const LibraryViewInner: React.FC<Props> = ({
         if (!cancelled) setLoading(false);
       }
     };
-    if (playlistId || (section !== "local" && (section !== "playlists" || !propPlaylists.length))) void load();
+    if (
+      playlistId ||
+      (section !== "local" && (section !== "playlists" || !propPlaylists.length || attempt > 0))
+    ) {
+      void load();
+    }
     return () => { cancelled = true; };
-  }, [section, spotifyConnected, playlistId, propPlaylists.length, attempt]);
+  }, [section, spotifyConnected, playlistId, propPlaylists.length, attempt, onRefreshPlaylists]);
 
   const handlePickFolder = async () => {
     const folder = await open({
@@ -257,7 +267,7 @@ const LibraryViewInner: React.FC<Props> = ({
             </p>
           </div>
 
-          {section === "local" && (
+          {section === "local" ? (
             <div style={{ display: "flex", gap: 8 }}>
               <button type="button" className="glass-btn" onClick={() => void handlePickFolder()}>
                 <FolderPlus size={14} />
@@ -268,6 +278,18 @@ const LibraryViewInner: React.FC<Props> = ({
                 Escanear
               </button>
             </div>
+          ) : (
+            spotifyConnected && (
+              <button
+                type="button"
+                className="glass-btn"
+                onClick={() => setAttempt((n) => n + 1)}
+                title="Actualizar desde Spotify"
+              >
+                <RefreshCw size={14} />
+                Actualizar
+              </button>
+            )
           )}
         </div>
       )}

@@ -16,22 +16,28 @@ mod spotify_api;
 mod updater;
 mod wallpaper_engine;
 mod youtube_music;
+mod ytm_playlists;
 
 use audio_player::NativeAudioPlayer;
 use discord_rpc::DiscordRpcManager;
 use media_server::MediaServerState;
 use models::{
     AlbumPage, AlbumSummary, AppSettings, ArtistPage, BootstrapInfo, ConnectDevice, EqProfile,
-    HistoryEntry, LyricsResponse, NowPlayingState, PlaylistSummary, QueueState, ScrobbleStatus,
-    SearchResults, SoloistStatus, TrackInfo, UnifiedLoginResult, UpdateStatusInfo,
-    WallpaperEngineStatus, WallpaperItem, YtmHomeSection, YtmSearchResults,
+    HistoryEntry, LyricsResponse, NowPlayingState, PlaylistSummary, QueueState,
+    RecentPlaylistEntry, ScrobbleStatus, SearchResults, SoloistStatus, TrackInfo,
+    UnifiedLoginResult, UpdateStatusInfo, WallpaperEngineStatus, WallpaperItem, YtmHomeSection,
+    YtmPlaylist, YtmSearchResults,
 };
 use scrobble::ScrobbleManager;
 use soloist::SoloistManager;
 use spotify_api::{SpotifyClient, OAUTH_REDIRECT_URI};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
-use tauri::{Emitter, Manager, State};
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Emitter, Manager, State, WindowEvent,
+};
 
 pub struct AppState {
     pub settings: RwLock<AppSettings>,
@@ -69,6 +75,7 @@ async fn get_bootstrap_info(state: State<'_, AppState>) -> Result<BootstrapInfo,
     Ok(BootstrapInfo {
         current_version: updater::CURRENT_VERSION.to_string(),
         media_server_port,
+        media_server_token: state.media_state.auth_token.as_ref().clone(),
         settings,
         spotify_connected,
         spotify_user,
@@ -150,6 +157,7 @@ async fn save_app_settings(state: State<'_, AppState>, settings: AppSettings) ->
     if let Ok(mut guard) = state.settings.write() {
         *guard = settings.clone();
     }
+    state.media_state.sync_allowed_paths(&settings, &[]);
     if !settings.discord_rpc_enabled {
         state
             .discord_rpc
@@ -167,12 +175,8 @@ async fn scan_wallpaper_engine(
         .await
         .map_err(|e| e.to_string())?;
 
-    if let Ok(mut map) = state.media_state.wallpaper_folders.write() {
-        map.clear();
-        map.reserve(items.len());
-        for item in &items {
-            map.insert(item.id.clone(), PathBuf::from(&item.folder_path));
-        }
+    if let Ok(settings) = state.settings.read() {
+        state.media_state.sync_allowed_paths(&settings, &items);
     }
 
     Ok((status, items))
@@ -898,13 +902,16 @@ async fn get_lyrics(
 
 #[tauri::command]
 async fn scan_local_music(state: State<'_, AppState>) -> Result<Vec<TrackInfo>, String> {
-    let dirs = state
+    let settings = state
         .settings
         .read()
         .map_err(|e| e.to_string())?
-        .local_music_dirs
         .clone();
-    tokio::task::spawn_blocking(move || local_music::scan_local_tracks(&dirs))
+    state.media_state.sync_allowed_paths(&settings, &[]);
+    let port = *state.media_port.read().map_err(|e| e.to_string())?;
+    let token = state.media_state.auth_token.as_ref().clone();
+    let dirs = settings.local_music_dirs;
+    tokio::task::spawn_blocking(move || local_music::scan_local_tracks(&dirs, port, &token))
         .await
         .map_err(|e| e.to_string())
 }
@@ -984,6 +991,75 @@ async fn ytm_get_album_page(browse_id: String) -> Result<AlbumPage, String> {
 #[tauri::command]
 async fn ytm_get_radio(video_id: String) -> Result<Vec<TrackInfo>, String> {
     youtube_music::get_track_radio(&video_id).await
+}
+
+#[tauri::command]
+fn ytm_list_playlists() -> Vec<YtmPlaylist> {
+    ytm_playlists::list_playlists()
+}
+
+#[tauri::command]
+fn ytm_create_playlist(
+    name: String,
+    description: Option<String>,
+    initial_tracks: Option<Vec<TrackInfo>>,
+) -> Result<YtmPlaylist, String> {
+    ytm_playlists::create_playlist(
+        &name,
+        description.as_deref().unwrap_or(""),
+        initial_tracks.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+fn ytm_rename_playlist(
+    playlist_id: String,
+    name: String,
+    description: Option<String>,
+) -> Result<YtmPlaylist, String> {
+    ytm_playlists::rename_playlist(&playlist_id, &name, description.as_deref().unwrap_or(""))
+}
+
+#[tauri::command]
+fn ytm_delete_playlist(playlist_id: String) -> Result<(), String> {
+    ytm_playlists::delete_playlist(&playlist_id)
+}
+
+#[tauri::command]
+fn ytm_add_track_to_playlist(playlist_id: String, track: TrackInfo) -> Result<YtmPlaylist, String> {
+    ytm_playlists::add_track(&playlist_id, track)
+}
+
+#[tauri::command]
+fn ytm_remove_track_from_playlist(
+    playlist_id: String,
+    track_id: String,
+) -> Result<YtmPlaylist, String> {
+    ytm_playlists::remove_track(&playlist_id, &track_id)
+}
+
+#[tauri::command]
+fn ytm_reorder_playlist_track(
+    playlist_id: String,
+    from_index: usize,
+    to_index: usize,
+) -> Result<YtmPlaylist, String> {
+    ytm_playlists::reorder_track(&playlist_id, from_index, to_index)
+}
+
+#[tauri::command]
+fn ytm_mark_playlist_played(playlist_id: String) -> Result<Option<YtmPlaylist>, String> {
+    ytm_playlists::mark_playlist_played(&playlist_id)
+}
+
+#[tauri::command]
+fn get_recent_playlists() -> Vec<RecentPlaylistEntry> {
+    ytm_playlists::list_recent_playlists()
+}
+
+#[tauri::command]
+fn record_recent_playlist(entry: RecentPlaylistEntry) -> Vec<RecentPlaylistEntry> {
+    ytm_playlists::record_recent_playlist(entry)
 }
 
 #[tauri::command]
@@ -1095,6 +1171,7 @@ pub fn run() {
     let initial_soloist_exe = settings.soloist_exe_path.clone();
     let restored_tokens = config::load_tokens();
     let media_state = MediaServerState::default();
+    media_state.sync_allowed_paths(&settings, &[]);
     let app_state = AppState {
         settings: RwLock::new(settings),
         media_port: RwLock::new(0),
@@ -1111,7 +1188,26 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(app_state)
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::Focused(focused) => {
+            WindowEvent::CloseRequested { api, .. } => {
+                let minimize = window
+                    .app_handle()
+                    .state::<AppState>()
+                    .settings
+                    .read()
+                    .map(|s| s.minimize_to_tray)
+                    .unwrap_or(true);
+                if minimize {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    perf::set_window_visible(false);
+                    live_capture::release_capture_buffers();
+                    perf::set_eco_qos(true);
+                    tauri::async_runtime::spawn_blocking(|| {
+                        perf::trim_working_set(true, false);
+                    });
+                }
+            }
+            WindowEvent::Focused(focused) => {
                 perf::set_window_focused(*focused);
                 if *focused {
                     perf::set_eco_qos(false);
@@ -1145,6 +1241,86 @@ pub fn run() {
             let handle = app.handle().clone();
             let media_state_clone = media_state.clone();
 
+            // Configure Windows System Tray
+            let tray_toggle_play =
+                MenuItem::with_id(app, "tray_play_pause", "Reproducir / Pausar", true, None::<&str>)?;
+            let tray_next =
+                MenuItem::with_id(app, "tray_next", "Siguiente pista", true, None::<&str>)?;
+            let tray_prev =
+                MenuItem::with_id(app, "tray_prev", "Pista anterior", true, None::<&str>)?;
+            let tray_sep = PredefinedMenuItem::separator(app)?;
+            let tray_show =
+                MenuItem::with_id(app, "tray_show", "Mostrar / Ocultar Rustify", true, None::<&str>)?;
+            let tray_quit = MenuItem::with_id(app, "tray_quit", "Salir", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(
+                app,
+                &[
+                    &tray_toggle_play,
+                    &tray_next,
+                    &tray_prev,
+                    &tray_sep,
+                    &tray_show,
+                    &tray_quit,
+                ],
+            )?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("rustify-tray")
+                .menu(&tray_menu)
+                .tooltip("Rustify")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                    "tray_play_pause" => {
+                        let _ = app_handle.emit("tray-media-action", "toggle");
+                    }
+                    "tray_next" => {
+                        let _ = app_handle.emit("tray-media-action", "next");
+                    }
+                    "tray_prev" => {
+                        let _ = app_handle.emit("tray-media-action", "prev");
+                    }
+                    "tray_show" => {
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let visible = win.is_visible().unwrap_or(true);
+                            if visible {
+                                let _ = win.hide();
+                                perf::set_window_visible(false);
+                                perf::set_eco_qos(true);
+                            } else {
+                                perf::set_window_visible(true);
+                                perf::set_eco_qos(false);
+                                let _ = win.show();
+                                let _ = win.unminimize();
+                                let _ = win.set_focus();
+                            }
+                        }
+                    }
+                    "tray_quit" => {
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app_handle = tray.app_handle();
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            perf::set_window_visible(true);
+                            perf::set_eco_qos(false);
+                            let _ = win.show();
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _ = tray_builder.build(app);
+
             let bridge_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let st = bridge_handle.state::<AppState>();
@@ -1153,12 +1329,16 @@ pub fn run() {
             });
 
             tauri::async_runtime::spawn(async move {
+                let token = media_state_clone.auth_token.as_ref().clone();
                 if let Ok(port) = media_server::start_media_server(media_state_clone).await {
                     let st = handle.state::<AppState>();
                     if let Ok(mut p) = st.media_port.write() {
                         *p = port;
                     }
-                    let _ = handle.emit("media-server-ready", port);
+                    let _ = handle.emit(
+                        "media-server-ready",
+                        serde_json::json!({ "port": port, "token": token }),
+                    );
                 }
             });
 
@@ -1278,6 +1458,16 @@ pub fn run() {
             ytm_get_artist_page,
             ytm_get_album_page,
             ytm_get_radio,
+            ytm_list_playlists,
+            ytm_create_playlist,
+            ytm_rename_playlist,
+            ytm_delete_playlist,
+            ytm_add_track_to_playlist,
+            ytm_remove_track_from_playlist,
+            ytm_reorder_playlist_track,
+            ytm_mark_playlist_played,
+            get_recent_playlists,
+            record_recent_playlist,
             get_listening_history,
             clear_listening_history,
             report_playback_activity,
@@ -1310,6 +1500,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requiere Wallpaper Engine instalado en el sistema"]
     fn test_wallpaper_engine_scan_live_system() {
         let (status, items) = wallpaper_engine::scan_all_wallpapers();
         assert!(status.installed, "Expected Wallpaper Engine to be detected");
@@ -1325,6 +1516,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requiere soloist.exe instalado en el sistema"]
     fn test_soloist_binary_discovery() {
         let found = soloist::discover_soloist_exe("");
         assert!(found.is_some(), "Expected soloist.exe to be auto-discovered on this system");

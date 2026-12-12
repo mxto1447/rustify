@@ -11,11 +11,11 @@ import {
 } from "lucide-react";
 import { formatMs } from "../api";
 import rustifyIcon from "../assets/rustify-icon.png";
+import { usePlaybackProgress } from "../playbackProgressStore";
 import type { NowPlayingState } from "../types";
 
 interface Props {
   nowPlaying: NowPlayingState;
-  displayProgressMs: number;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -26,7 +26,6 @@ interface Props {
 
 export const MiniPlayerView: React.FC<Props> = ({
   nowPlaying,
-  displayProgressMs,
   onTogglePlay,
   onPrev,
   onNext,
@@ -34,6 +33,7 @@ export const MiniPlayerView: React.FC<Props> = ({
   onVolume,
   onExitMini,
 }) => {
+  const displayProgressMs = usePlaybackProgress();
   const [draggingPos, setDraggingPos] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
   const [prevVol, setPrevVol] = useState(80);

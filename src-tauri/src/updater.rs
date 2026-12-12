@@ -2,6 +2,7 @@ use crate::models::{ChangelogEntry, UpdateProgressEvent, UpdateStatusInfo};
 use crate::soloist::SoloistManager;
 use reqwest::Client;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -115,8 +116,9 @@ pub fn bundled_status_info() -> UpdateStatusInfo {
 
 struct RemoteUpdateCandidate {
     status: UpdateStatusInfo,
-    portable_exe_url: Option<(String, u64)>,
-    installer_exe_url: Option<(String, u64)>,
+    portable_exe_url: Option<(String, u64, String)>,
+    installer_exe_url: Option<(String, u64, String)>,
+    sha256sums_url: Option<String>,
 }
 
 fn is_trusted_release_asset_url(url: &str) -> bool {
@@ -217,8 +219,9 @@ async fn fetch_remote_releases() -> Result<RemoteUpdateCandidate, String> {
         compare_semver(&b.version, &a.version).unwrap_or(Ordering::Equal)
     });
 
-    let mut portable_exe_url: Option<(String, u64)> = None;
-    let mut installer_exe_url: Option<(String, u64)> = None;
+    let mut portable_exe_url: Option<(String, u64, String)> = None;
+    let mut installer_exe_url: Option<(String, u64, String)> = None;
+    let mut sha256sums_url: Option<String> = None;
     let mut asset_name: Option<String> = None;
     let mut asset_size_bytes: u64 = 0;
     let mut latest_version: Option<String> = None;
@@ -248,19 +251,21 @@ async fn fetch_remote_releases() -> Result<RemoteUpdateCandidate, String> {
                 }
                 let lower = name.to_lowercase();
                 if lower == "rustify.exe" {
-                    portable_exe_url = Some((dl.to_string(), size));
+                    portable_exe_url = Some((dl.to_string(), size, name.to_string()));
                 } else if lower.ends_with("-setup.exe") {
-                    installer_exe_url = Some((dl.to_string(), size));
+                    installer_exe_url = Some((dl.to_string(), size, name.to_string()));
+                } else if lower == "sha256sums.txt" {
+                    sha256sums_url = Some(dl.to_string());
                 }
             }
         }
 
-        if let Some((_, size)) = portable_exe_url.as_ref() {
-            asset_name = Some("rustify.exe".to_string());
-            asset_size_bytes = *size;
-        } else if let Some((_, size)) = installer_exe_url.as_ref() {
-            asset_name = Some("Rustify-setup.exe".to_string());
-            asset_size_bytes = *size;
+        if let Some((_, size, ref name)) = portable_exe_url {
+            asset_name = Some(name.clone());
+            asset_size_bytes = size;
+        } else if let Some((_, size, ref name)) = installer_exe_url {
+            asset_name = Some(name.clone());
+            asset_size_bytes = size;
         }
     } else if let Some(first) = changelog.first() {
         latest_version = Some(first.version.clone());
@@ -284,6 +289,7 @@ async fn fetch_remote_releases() -> Result<RemoteUpdateCandidate, String> {
         },
         portable_exe_url,
         installer_exe_url,
+        sha256sums_url,
     })
 }
 
@@ -306,10 +312,60 @@ fn emit_progress(app: &tauri::AppHandle, stage: &str, percent: u8, message: impl
     );
 }
 
+pub fn parse_sha256sums(content: &str, filename: &str) -> Option<String> {
+    let target = filename.trim().to_ascii_lowercase();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(name_raw) = parts.next() else {
+            continue;
+        };
+        let clean_name = name_raw
+            .trim_start_matches('*')
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(name_raw)
+            .to_ascii_lowercase();
+        if clean_name == target && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+async fn fetch_expected_sha256(sums_url: Option<&str>, asset_name: &str) -> Result<Option<String>, String> {
+    let Some(url) = sums_url else {
+        return Ok(None);
+    };
+    if !is_trusted_release_asset_url(url) {
+        return Err("URL de SHA256SUMS.txt no confiable.".to_string());
+    }
+    let resp = update_client()
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Error descargando SHA256SUMS.txt: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("SHA256SUMS.txt respondió con {}.", resp.status()));
+    }
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("No se pudo leer SHA256SUMS.txt: {}", e))?;
+    Ok(parse_sha256sums(&text, asset_name))
+}
+
 async fn download_verified_pe(
     app: &tauri::AppHandle,
     url: &str,
     expected_size: u64,
+    expected_sha256: Option<&str>,
     dest: &Path,
 ) -> Result<(), String> {
     let mut resp = update_client()
@@ -334,6 +390,7 @@ async fn download_verified_pe(
     let mut header = [0u8; 2];
     let mut header_len = 0usize;
     let mut last_pct: u8 = 0;
+    let mut hasher = Sha256::new();
 
     while let Some(chunk) = resp
         .chunk()
@@ -350,6 +407,7 @@ async fn download_verified_pe(
                 }
             }
         }
+        hasher.update(&chunk);
         file.write_all(&chunk)
             .await
             .map_err(|e| format!("Error escribiendo actualización en disco: {}", e))?;
@@ -385,6 +443,13 @@ async fn download_verified_pe(
     if expected_size > 0 && downloaded != expected_size {
         let _ = tokio::fs::remove_file(dest).await;
         return Err("El tamaño del archivo descargado no coincide con el publicado.".to_string());
+    }
+    if let Some(expected_hash) = expected_sha256 {
+        let actual_hash = format!("{:x}", hasher.finalize());
+        if actual_hash != expected_hash.to_ascii_lowercase() {
+            let _ = tokio::fs::remove_file(dest).await;
+            return Err("La verificación SHA-256 de la actualización falló.".to_string());
+        }
     }
 
     Ok(())
@@ -422,13 +487,15 @@ pub async fn install_latest_update(
         .map_err(|e| format!("No se pudo determinar la ruta del ejecutable actual: {}", e))?;
 
     // Strategy 1: Zero-installer atomic NTFS hot-swap of rustify.exe in place
-    if let Some((ref exe_url, exe_size)) = candidate.portable_exe_url {
+    if let Some((ref exe_url, exe_size, ref exe_name)) = candidate.portable_exe_url {
         let staged_path = PathBuf::from(format!("{}.update", current_exe.to_string_lossy()));
         let backup_path = PathBuf::from(format!("{}.old", current_exe.to_string_lossy()));
         let _ = tokio::fs::remove_file(&staged_path).await;
         let _ = tokio::fs::remove_file(&backup_path).await;
 
-        if download_verified_pe(&app, exe_url, exe_size, &staged_path)
+        let expected_sha = fetch_expected_sha256(candidate.sha256sums_url.as_deref(), exe_name).await?;
+
+        if download_verified_pe(&app, exe_url, exe_size, expected_sha.as_deref(), &staged_path)
             .await
             .is_ok()
         {
@@ -458,10 +525,19 @@ pub async fn install_latest_update(
     }
 
     // Strategy 2: Silent NSIS update fallback when installed in a UAC-protected folder (e.g. Program Files)
-    if let Some((ref setup_url, setup_size)) = candidate.installer_exe_url {
+    if let Some((ref setup_url, setup_size, ref setup_name)) = candidate.installer_exe_url {
         let temp_setup = std::env::temp_dir().join(format!("rustify-update-{}.exe", target_ver));
         let _ = tokio::fs::remove_file(&temp_setup).await;
-        download_verified_pe(&app, setup_url, setup_size, &temp_setup).await?;
+        let expected_sha =
+            fetch_expected_sha256(candidate.sha256sums_url.as_deref(), setup_name).await?;
+        download_verified_pe(
+            &app,
+            setup_url,
+            setup_size,
+            expected_sha.as_deref(),
+            &temp_setup,
+        )
+        .await?;
 
         emit_progress(
             &app,
@@ -499,5 +575,19 @@ mod tests {
         assert!(!entries.is_empty());
         assert_eq!(entries[0].version, env!("CARGO_PKG_VERSION"));
         assert!(entries.iter().any(|e| e.version == "1.0.0"));
+    }
+
+    #[test]
+    fn parses_sha256sums_lines() {
+        let sample = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  rustify.exe\nfedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *Rustify_1.4.0_x64-setup.exe\n";
+        assert_eq!(
+            parse_sha256sums(sample, "rustify.exe").as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(
+            parse_sha256sums(sample, "Rustify_1.4.0_x64-setup.exe").as_deref(),
+            Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")
+        );
+        assert_eq!(parse_sha256sums(sample, "other.exe"), None);
     }
 }

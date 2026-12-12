@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Disc3,
+  FolderPlus,
   Heart,
   Image,
   Library,
@@ -17,11 +18,11 @@ import {
 } from "lucide-react";
 import { formatMs } from "../api";
 import { audioEngine } from "../audioEngine";
+import { usePlaybackProgress } from "../playbackProgressStore";
 import type { LyricsResponse, NowPlayingState, QueueState, TrackInfo } from "../types";
 
 interface Props {
   nowPlaying: NowPlayingState;
-  displayProgressMs: number;
   lyrics: LyricsResponse | null;
   lyricsLoading: boolean;
   romanizationEnabled: boolean;
@@ -39,6 +40,7 @@ interface Props {
   onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
   onStartRadio: (track: TrackInfo) => void;
+  onAddToYtmPlaylist?: (track: TrackInfo) => void;
   onOpenCoverLightbox: (url: string, title: string, subtitle: string) => void;
   onOpenSearch: () => void;
   onOpenLibrary: () => void;
@@ -49,7 +51,6 @@ interface Props {
 
 const NowPlayingViewInner: React.FC<Props> = ({
   nowPlaying,
-  displayProgressMs,
   lyrics,
   lyricsLoading,
   romanizationEnabled,
@@ -67,6 +68,7 @@ const NowPlayingViewInner: React.FC<Props> = ({
   onOpenArtist,
   onOpenAlbum,
   onStartRadio,
+  onAddToYtmPlaylist,
   onOpenCoverLightbox,
   onOpenSearch,
   onOpenLibrary,
@@ -74,6 +76,7 @@ const NowPlayingViewInner: React.FC<Props> = ({
   onOpenWallpaper,
   onOpenEqualizer,
 }) => {
+  const displayProgressMs = usePlaybackProgress();
   const [rightTab, setRightTab] = useState<"lyrics" | "queue">("lyrics");
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeLineRef = useRef<HTMLDivElement | null>(null);
@@ -347,7 +350,7 @@ const NowPlayingViewInner: React.FC<Props> = ({
                   <Image size={18} />
                 </button>
               )}
-              {track && spotifyConnected && track.source === "spotify_api" && (
+              {track && ((spotifyConnected && track.source === "spotify_api") || track.source === "youtube") && (
                 <>
                   <button
                     type="button"
@@ -357,14 +360,26 @@ const NowPlayingViewInner: React.FC<Props> = ({
                   >
                     <Radio size={18} />
                   </button>
-                  <button
-                    type="button"
-                    className={`np-like ${nowPlaying.is_liked ? "liked" : ""}`}
-                    onClick={onToggleLike}
-                    title={nowPlaying.is_liked ? "Quitar de Favoritos" : "Guardar en Favoritos"}
-                  >
-                    <Heart size={19} fill={nowPlaying.is_liked ? "currentColor" : "none"} />
-                  </button>
+                  {track.source === "youtube" && onAddToYtmPlaylist && (
+                    <button
+                      type="button"
+                      className="np-like"
+                      onClick={() => onAddToYtmPlaylist(track)}
+                      title="Guardar en una playlist de YouTube Music"
+                    >
+                      <FolderPlus size={18} />
+                    </button>
+                  )}
+                  {track.source === "spotify_api" && (
+                    <button
+                      type="button"
+                      className={`np-like ${nowPlaying.is_liked ? "liked" : ""}`}
+                      onClick={onToggleLike}
+                      title={nowPlaying.is_liked ? "Quitar de Favoritos" : "Guardar en Favoritos"}
+                    >
+                      <Heart size={19} fill={nowPlaying.is_liked ? "currentColor" : "none"} />
+                    </button>
+                  )}
                 </>
               )}
             </div>

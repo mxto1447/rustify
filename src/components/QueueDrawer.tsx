@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Clock, ListMusic, Music2, Play, RefreshCw, X } from "lucide-react";
+import { Clock, FolderPlus, ListMusic, Music2, Play, Radio, RefreshCw, X } from "lucide-react";
 import { api, formatMs } from "../api";
 import type { HistoryEntry, QueueState, TrackInfo } from "../types";
 
@@ -9,10 +9,13 @@ interface Props {
   loading: boolean;
   spotifyConnected: boolean;
   editableQueue?: boolean;
+  radioSeed?: TrackInfo | null;
   onClose: () => void;
   onRefresh: () => void;
   onPlayTrack: (track: TrackInfo) => void;
   onRemoveQueueIndex?: (index: number) => void;
+  onSaveQueueAsPlaylist?: (tracks: TrackInfo[]) => void;
+  onRefreshRadio?: (seed: TrackInfo) => void;
 }
 
 export const QueueDrawer: React.FC<Props> = ({
@@ -21,10 +24,13 @@ export const QueueDrawer: React.FC<Props> = ({
   loading,
   spotifyConnected,
   editableQueue = false,
+  radioSeed = null,
   onClose,
   onRefresh,
   onPlayTrack,
   onRemoveQueueIndex,
+  onSaveQueueAsPlaylist,
+  onRefreshRadio,
 }) => {
   const [tab, setTab] = useState<"queue" | "history">("queue");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -36,6 +42,11 @@ export const QueueDrawer: React.FC<Props> = ({
   }, [open, tab]);
 
   if (!open) return null;
+
+  const allQueueTracks = [
+    ...(queue.currently_playing ? [queue.currently_playing] : []),
+    ...queue.queue,
+  ];
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
@@ -86,6 +97,47 @@ export const QueueDrawer: React.FC<Props> = ({
             {!spotifyConnected && !editableQueue && (
               <div className="glass-panel" style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
                 Conecta Spotify API en Ajustes o reproduce YouTube Music para gestionar la cola.
+              </div>
+            )}
+
+            {editableQueue && (radioSeed || allQueueTracks.length > 0) && (
+              <div className="glass-panel ytm-queue-banner">
+                {radioSeed && (
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                      <span className="radio-live-badge">
+                        <Radio size={10} />
+                        Radio activa
+                      </span>
+                      <span style={{ fontSize: 12, color: "var(--ink-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        Basada en {radioSeed.title}
+                      </span>
+                    </div>
+                    {onRefreshRadio && (
+                      <button
+                        type="button"
+                        className="glass-btn"
+                        style={{ padding: "4px 9px", fontSize: 11.5 }}
+                        onClick={() => onRefreshRadio(radioSeed)}
+                        title="Generar nuevas recomendaciones"
+                      >
+                        <RefreshCw size={11} />
+                        Renovar
+                      </button>
+                    )}
+                  </div>
+                )}
+                {onSaveQueueAsPlaylist && allQueueTracks.length > 0 && (
+                  <button
+                    type="button"
+                    className="glass-btn primary"
+                    style={{ width: "100%", justifyContent: "center", fontSize: 12.5 }}
+                    onClick={() => onSaveQueueAsPlaylist(allQueueTracks)}
+                  >
+                    <FolderPlus size={13} />
+                    Guardar cola ({allQueueTracks.length}) como playlist
+                  </button>
+                )}
               </div>
             )}
 

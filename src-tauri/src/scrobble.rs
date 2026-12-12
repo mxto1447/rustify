@@ -15,7 +15,7 @@ static SCROBBLE_HTTP: OnceLock<Client> = OnceLock::new();
 fn http_client() -> &'static Client {
     SCROBBLE_HTTP.get_or_init(|| {
         Client::builder()
-            .user_agent("Rustify/1.2 (Scrobbler)")
+            .user_agent(format!("Rustify/{} (Scrobbler)", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(10))
             .pool_max_idle_per_host(2)
             .build()
@@ -178,7 +178,7 @@ fn append_history_entry(track: TrackInfo, played_at: u64) {
         history.truncate(MAX_HISTORY_ENTRIES);
     }
     if let Ok(json) = serde_json::to_string(&history) {
-        let _ = fs::write(config::history_path(), json);
+        let _ = config::write_atomic(&config::history_path(), json.as_bytes());
     }
 }
 
