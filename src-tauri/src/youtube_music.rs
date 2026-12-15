@@ -89,9 +89,20 @@ fn prefetch_semaphore() -> &'static Arc<Semaphore> {
     PREFETCH_SEM.get_or_init(|| Arc::new(Semaphore::new(2)))
 }
 
+fn spawn_bg<F>(fut: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(fut);
+    } else {
+        tauri::async_runtime::spawn(fut);
+    }
+}
+
 /// Pre-warm YouTube InnerTube visitorData + TLS connection pool on startup.
 pub fn prewarm() {
-    tokio::spawn(async {
+    spawn_bg(async {
         let _ = get_visitor_data().await;
     });
 }
@@ -1116,7 +1127,7 @@ pub fn get_or_start_spool(video_id: &str) -> SpoolHandle {
 
             let task_handle = Arc::clone(&handle);
             let task_vid = vid.clone();
-            tokio::spawn(async move {
+            spawn_bg(async move {
                 run_spool_download(task_vid, task_handle).await;
             });
 
@@ -1164,7 +1175,7 @@ pub fn prefetch_tracks(video_ids: Vec<String>) {
             continue;
         }
         let sem = Arc::clone(prefetch_semaphore());
-        tokio::spawn(async move {
+        spawn_bg(async move {
             let Ok(_permit) = sem.acquire_owned().await else {
                 return;
             };

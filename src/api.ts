@@ -149,7 +149,7 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>, fallba
 export const api = {
   getBootstrapInfo: () =>
     safeInvoke<BootstrapInfo>("get_bootstrap_info", undefined, () => ({
-      current_version: "2.1.0",
+      current_version: "2.1.1",
       media_server_port: 0,
       media_server_token: "",
       settings: {
