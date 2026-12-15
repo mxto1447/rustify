@@ -9,6 +9,7 @@ import {
   Minimize2,
   Minus,
   PictureInPicture2,
+  Radio,
   Search,
   Sparkles,
   Square,
@@ -24,13 +25,17 @@ interface Props {
   wallpaperSettings: WallpaperSettings;
   zenMode: boolean;
   latestUpdateVersion: string | null;
+  jamActive?: boolean;
+  jamParticipantCount?: number;
   onToggleZen: () => void;
   onToggleMiniPlayer: () => void;
+  onToggleIsland: () => void;
   onOpenSearch: () => void;
   onOpenCommandPalette: () => void;
   onOpenShortcuts: () => void;
   onOpenWallpaper: () => void;
   onOpenChangelog: () => void;
+  onOpenJam: () => void;
 }
 
 const TitleBarInner: React.FC<Props> = ({
@@ -39,13 +44,17 @@ const TitleBarInner: React.FC<Props> = ({
   wallpaperSettings,
   zenMode,
   latestUpdateVersion,
+  jamActive = false,
+  jamParticipantCount = 0,
   onToggleZen,
   onToggleMiniPlayer,
+  onToggleIsland,
   onOpenSearch,
   onOpenCommandPalette,
   onOpenShortcuts,
   onOpenWallpaper,
   onOpenChangelog,
+  onOpenJam,
 }) => {
   const [isMax, setIsMax] = useState(false);
 
@@ -90,6 +99,7 @@ const TitleBarInner: React.FC<Props> = ({
         <div className="brand-mark" data-tauri-drag-region>
           <img src={rustifyIcon} alt="Rustify" className="brand-logo-img" />
           <span>Rustify</span>
+          <span className="v2-chip">v2</span>
         </div>
 
         <button
@@ -111,9 +121,9 @@ const TitleBarInner: React.FC<Props> = ({
             className="quick-search-trigger"
             onClick={onOpenSearch}
           >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-              <Search size={12} />
-              Buscar canciones, playlists o música local...
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 7, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              <Search size={12} style={{ flexShrink: 0 }} />
+              Buscar en Spotify, YouTube Music o Local...
             </span>
             <span className="kbd-hint">Ctrl K</span>
           </button>
@@ -121,6 +131,19 @@ const TitleBarInner: React.FC<Props> = ({
       )}
 
       <div className="titlebar-actions">
+        {jamActive && (
+          <button
+            type="button"
+            className="jam-live-pill"
+            onClick={onOpenJam}
+            title="Sala Jam LAN activa — clic para abrir"
+          >
+            <span className="jam-dot" />
+            <Radio size={11} />
+            <span>Jam · {jamParticipantCount}</span>
+          </button>
+        )}
+
         {latestUpdateVersion && (
           <button
             type="button"
@@ -129,9 +152,10 @@ const TitleBarInner: React.FC<Props> = ({
             title={`Actualizar a v${latestUpdateVersion} sin reinstalar`}
           >
             <ArrowUpCircle size={12} />
-            <span>Actualizar v{latestUpdateVersion}</span>
+            <span>v{latestUpdateVersion}</span>
           </button>
         )}
+
         <button
           type="button"
           className="win-btn"
@@ -143,16 +167,16 @@ const TitleBarInner: React.FC<Props> = ({
         <button
           type="button"
           className="win-btn"
-          onClick={onOpenShortcuts}
-          title="Guía de atajos de teclado (?)"
+          onClick={onToggleIsland}
+          title="Widget Island flotante (barra compacta)"
         >
-          <Keyboard size={13} />
+          <Sparkles size={13} />
         </button>
         <button
           type="button"
           className="win-btn"
           onClick={onToggleMiniPlayer}
-          title="Mini-Reproductor flotante (siempre visible)"
+          title="Mini-Reproductor flotante"
         >
           <PictureInPicture2 size={13} />
         </button>
@@ -163,8 +187,19 @@ const TitleBarInner: React.FC<Props> = ({
           title={zenMode ? "Salir de Modo Zen" : "Modo Zen (fondo y reproductor minimalista)"}
           style={zenMode ? { color: "var(--accent)" } : undefined}
         >
-          {zenMode ? <Minimize2 size={14} /> : <Sparkles size={14} />}
+          {zenMode ? <Minimize2 size={14} /> : <Wallpaper size={13} />}
         </button>
+        <button
+          type="button"
+          className="win-btn"
+          onClick={onOpenShortcuts}
+          title="Atajos de teclado (?)"
+        >
+          <Keyboard size={13} />
+        </button>
+
+        <span className="titlebar-divider" />
+
         <button type="button" className="win-btn" onClick={handleMinimize} title="Minimizar">
           <Minus size={14} />
         </button>

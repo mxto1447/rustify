@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
-import { ListPlus, Music2, Play, Search, Settings } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ListPlus, Music2, Play, Radio, Search, Settings } from "lucide-react";
 import { api, formatMs } from "../api";
 import type { PlaylistSummary, TrackInfo } from "../types";
 
@@ -9,6 +9,8 @@ interface Props {
   externalQuery?: string;
   onPlayTrack: (track: TrackInfo, contextUri?: string, upcoming?: TrackInfo[]) => void;
   onAddToQueue: (track: TrackInfo) => void;
+  onStartRadio?: (track: TrackInfo) => void;
+  onTrackContextMenu?: (track: TrackInfo, e: React.MouseEvent) => void;
   onOpenSettings: () => void;
   onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
@@ -20,16 +22,22 @@ const SearchViewInner: React.FC<Props> = ({
   externalQuery,
   onPlayTrack,
   onAddToQueue,
+  onStartRadio,
+  onTrackContextMenu,
   onOpenSettings,
   onOpenArtist,
   onOpenAlbum,
 }) => {
   const [query, setQuery] = useState(externalQuery || "");
+  const [sourceFilter, setSourceFilter] = useState<"all" | "youtube" | "spotify_api" | "local">("all");
   const [loading, setLoading] = useState(false);
-  const [tracks, setTracks] = useState<TrackInfo[]>([]);
+  const [spTracks, setSpTracks] = useState<TrackInfo[]>([]);
+  const [ytmTracks, setYtmTracks] = useState<TrackInfo[]>([]);
+  const [localHits, setLocalHits] = useState<TrackInfo[]>([]);
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
     if (externalQuery) setQuery(externalQuery);
@@ -42,58 +50,79 @@ const SearchViewInner: React.FC<Props> = ({
   useEffect(() => {
     const q = query.trim();
     if (!q) {
-      setTracks([]);
+      setSpTracks([]);
+      setYtmTracks([]);
+      setLocalHits([]);
       setPlaylists([]);
       setError(null);
       return;
     }
 
     const timer = window.setTimeout(async () => {
-      if (!spotifyConnected) {
-        const lower = q.toLowerCase();
-        setTracks(
-          localTracks.filter(
-            (t) =>
-              t.title.toLowerCase().includes(lower) ||
-              t.artist.toLowerCase().includes(lower) ||
-              t.album.toLowerCase().includes(lower)
-          )
-        );
-        return;
-      }
+      const seq = ++reqSeqRef.current;
+      const lower = q.toLowerCase();
+      setLocalHits(
+        localTracks.filter(
+          (t) =>
+            t.title.toLowerCase().includes(lower) ||
+            t.artist.toLowerCase().includes(lower) ||
+            t.album.toLowerCase().includes(lower)
+        )
+      );
 
       setLoading(true);
       setError(null);
       try {
-        const res = await api.spotifySearch(q);
-        setTracks(res.tracks);
-        setPlaylists(res.playlists);
+        const [spRes, ytmRes] = await Promise.allSettled([
+          spotifyConnected ? api.spotifySearch(q) : Promise.resolve({ tracks: [], playlists: [] }),
+          api.ytmSearch(q),
+        ]);
+        if (seq !== reqSeqRef.current) return;
+        if (spRes.status === "fulfilled") {
+          setSpTracks(spRes.value.tracks);
+          setPlaylists(spRes.value.playlists);
+        } else {
+          setSpTracks([]);
+          setPlaylists([]);
+        }
+        if (ytmRes.status === "fulfilled") {
+          setYtmTracks(ytmRes.value.tracks);
+        } else {
+          setYtmTracks([]);
+        }
       } catch (e) {
-        setError(String(e));
+        if (seq === reqSeqRef.current) setError(String(e));
       } finally {
-        setLoading(false);
+        if (seq === reqSeqRef.current) setLoading(false);
       }
     }, 320);
 
     return () => window.clearTimeout(timer);
   }, [query, spotifyConnected, localTracks]);
 
+  const combinedTracks = useMemo(() => {
+    if (sourceFilter === "youtube") return ytmTracks;
+    if (sourceFilter === "spotify_api") return spTracks;
+    if (sourceFilter === "local") return localHits;
+    return [...spTracks, ...ytmTracks, ...localHits];
+  }, [sourceFilter, spTracks, ytmTracks, localHits]);
+
+  const totalCount = spTracks.length + ytmTracks.length + localHits.length;
+
   return (
     <div>
       <div className="view-header">
         <div>
-          <div className="view-eyebrow">Catálogo</div>
-          <h2 className="view-title">Buscar</h2>
+          <div className="view-eyebrow">Búsqueda Unificada v2</div>
+          <h2 className="view-title">Buscar en todas tus fuentes</h2>
           <p className="view-subtitle">
-            {spotifyConnected
-              ? "Busca en todo el catálogo de Spotify y añade canciones a la cola."
-              : "Buscando en tu música local. Conecta Spotify API en Ajustes para buscar en todo Spotify."}
+            Resultados simultáneos de {spotifyConnected ? "Spotify, " : ""}YouTube Music y tu biblioteca local.
           </p>
         </div>
         {!spotifyConnected && (
           <button type="button" className="glass-btn primary" onClick={onOpenSettings}>
             <Settings size={14} />
-            Conectar Spotify API
+            Conectar Spotify
           </button>
         )}
       </div>
@@ -105,9 +134,44 @@ const SearchViewInner: React.FC<Props> = ({
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="¿Qué quieres escuchar hoy?"
+          placeholder="¿Qué quieres escuchar hoy? (canción, artista o álbum)..."
         />
       </div>
+
+      {query.trim() && (
+        <div className="pill-tabs" style={{ marginBottom: 16 }}>
+          <button
+            type="button"
+            className={`pill-tab ${sourceFilter === "all" ? "active" : ""}`}
+            onClick={() => setSourceFilter("all")}
+          >
+            Todo ({totalCount})
+          </button>
+          <button
+            type="button"
+            className={`pill-tab ${sourceFilter === "youtube" ? "active" : ""}`}
+            onClick={() => setSourceFilter("youtube")}
+          >
+            YouTube Music ({ytmTracks.length})
+          </button>
+          {spotifyConnected && (
+            <button
+              type="button"
+              className={`pill-tab ${sourceFilter === "spotify_api" ? "active" : ""}`}
+              onClick={() => setSourceFilter("spotify_api")}
+            >
+              Spotify ({spTracks.length})
+            </button>
+          )}
+          <button
+            type="button"
+            className={`pill-tab ${sourceFilter === "local" ? "active" : ""}`}
+            onClick={() => setSourceFilter("local")}
+          >
+            Local ({localHits.length})
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="glass-panel" style={{ color: "#fca5a5", marginBottom: 16 }}>
@@ -117,16 +181,25 @@ const SearchViewInner: React.FC<Props> = ({
 
       {loading && (
         <div style={{ color: "var(--ink-secondary)", fontSize: 13.5, padding: "8px 4px" }}>
-          Buscando...
+          Buscando en tus fuentes...
         </div>
       )}
 
-      {tracks.length > 0 && (
+      {combinedTracks.length > 0 && (
         <div style={{ marginBottom: 28 }}>
           <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Canciones</h3>
           <div className="track-list">
-            {tracks.map((tr, idx) => (
-              <div key={tr.id} className="track-row">
+            {combinedTracks.map((tr, idx) => (
+              <div
+                key={`${tr.source}-${tr.id}-${idx}`}
+                className="track-row"
+                onContextMenu={(e) => {
+                  if (onTrackContextMenu) {
+                    e.preventDefault();
+                    onTrackContextMenu(tr, e);
+                  }
+                }}
+              >
                 <div className="track-idx">{idx + 1}</div>
                 <div className="track-art">
                   {tr.cover_url ? (
@@ -136,7 +209,25 @@ const SearchViewInner: React.FC<Props> = ({
                   )}
                 </div>
                 <div className="track-main">
-                  <div className="track-name">{tr.title}</div>
+                  <div className="track-name" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {tr.title}
+                    </span>
+                    <span
+                      className="kbd-hint"
+                      style={{
+                        fontSize: 9.5,
+                        color:
+                          tr.source === "youtube"
+                            ? "#ff8078"
+                            : tr.source === "spotify_api"
+                              ? "#4ade80"
+                              : "#60a5fa",
+                      }}
+                    >
+                      {tr.source === "youtube" ? "YTM" : tr.source === "spotify_api" ? "Spotify" : "Local"}
+                    </span>
+                  </div>
                   <div className="track-sub">
                     {tr.artist_id && (tr.source === "spotify_api" || tr.source === "youtube") ? (
                       <button
@@ -187,11 +278,11 @@ const SearchViewInner: React.FC<Props> = ({
                     type="button"
                     className="icon-btn"
                     title="Reproducir ahora"
-                    onClick={() => onPlayTrack(tr, undefined, tracks.slice(idx + 1))}
+                    onClick={() => onPlayTrack(tr, undefined, combinedTracks.slice(idx + 1))}
                   >
                     <Play size={15} fill="currentColor" />
                   </button>
-                  {tr.source === "spotify_api" && (
+                  {(tr.source === "spotify_api" || tr.source === "youtube") && (
                     <button
                       type="button"
                       className="icon-btn"
@@ -201,6 +292,16 @@ const SearchViewInner: React.FC<Props> = ({
                       <ListPlus size={16} />
                     </button>
                   )}
+                  {tr.source === "youtube" && onStartRadio && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Iniciar Radio"
+                      onClick={() => onStartRadio(tr)}
+                    >
+                      <Radio size={14} />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -208,9 +309,9 @@ const SearchViewInner: React.FC<Props> = ({
         </div>
       )}
 
-      {playlists.length > 0 && (
+      {playlists.length > 0 && (sourceFilter === "all" || sourceFilter === "spotify_api") && (
         <div>
-          <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Playlists</h3>
+          <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>Playlists de Spotify</h3>
           <div className="playlist-grid">
             {playlists.map((pl) => (
               <button

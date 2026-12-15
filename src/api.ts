@@ -8,11 +8,15 @@ import type {
   ConnectDevice,
   EqProfile,
   HistoryEntry,
+  JamPermissions,
+  JamStateSnapshot,
   LyricsResponse,
+  M3uEntry,
   NowPlayingState,
   PlaylistSummary,
   QueueState,
   RecentPlaylistEntry,
+  RemoteJoinResponse,
   ScrobbleStatus,
   SearchResults,
   SoloistStatus,
@@ -143,7 +147,7 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>, fallba
 export const api = {
   getBootstrapInfo: () =>
     safeInvoke<BootstrapInfo>("get_bootstrap_info", undefined, () => ({
-      current_version: "1.4.0",
+      current_version: "2.0.0",
       media_server_port: 0,
       media_server_token: "",
       settings: {
@@ -188,6 +192,12 @@ export const api = {
         maloja_api_key: "",
         minimize_to_tray: true,
         ytm_auto_radio: true,
+        crossfade_secs: 0,
+        normalize_volume: false,
+        bass_boost_db: 0,
+        stereo_pan: 0,
+        lyrics_offset_ms: 0,
+        lyrics_font_scale: 1,
       },
       spotify_connected: previewConnected,
       spotify_user: previewConnected ? "jhsl337_" : null,
@@ -607,6 +617,64 @@ export const api = {
   getAutostartEnabled: () => safeInvoke<boolean>("get_autostart_enabled", undefined, () => false),
   setAutostartEnabled: (enabled: boolean) =>
     safeInvoke<void>("set_autostart_enabled", { enabled }),
+  parseM3uFile: (path: string) => safeInvoke<M3uEntry[]>("parse_m3u_file", { path }),
+  exportPlaylistM3u: (path: string, playlistName: string, tracks: TrackInfo[]) =>
+    safeInvoke<number>("export_playlist_m3u", { path, playlistName, tracks }),
+  jamStartHost: (hostName: string, permissions?: JamPermissions) =>
+    safeInvoke<JamStateSnapshot>("jam_start_host", { hostName, permissions }),
+  jamStopHost: () => safeInvoke<JamStateSnapshot>("jam_stop_host"),
+  jamGetStatus: () =>
+    safeInvoke<JamStateSnapshot>("jam_get_status", undefined, () => ({
+      active: false,
+      host_name: "Rustify",
+      room_code: "",
+      lan_url: "",
+      join_url: "",
+      port: 0,
+      permissions: { allow_controls: true, allow_queue: true, allow_vote_skip: true },
+      now_playing: null,
+      queue: [],
+      current_lyric: null,
+      participants: [],
+      vote_skip_count: 0,
+      vote_skip_required: 1,
+      reactions: [],
+    })),
+  jamUpdatePermissions: (permissions: JamPermissions) =>
+    safeInvoke<JamStateSnapshot>("jam_update_permissions", { permissions }),
+  jamSyncState: (
+    nowPlaying: NowPlayingState,
+    queue: TrackInfo[],
+    currentLyric: string | null
+  ) =>
+    safeInvoke<void>("jam_sync_state", { nowPlaying, queue, currentLyric }),
+  jamKickGuest: (guestId: string) =>
+    safeInvoke<JamStateSnapshot>("jam_kick_guest", { guestId }),
+  jamHostReact: (emoji: string, sender: string) =>
+    safeInvoke<JamStateSnapshot>("jam_host_react", { emoji, sender }),
+  jamJoinRemote: (hostUrl: string, roomCode: string, nickname: string) =>
+    safeInvoke<RemoteJoinResponse>("jam_join_remote", { hostUrl, roomCode, nickname }),
+  jamPollRemote: (hostUrl: string, roomCode: string, guestId: string) =>
+    safeInvoke<JamStateSnapshot>("jam_poll_remote", { hostUrl, roomCode, guestId }),
+  jamRemoteControl: (
+    hostUrl: string,
+    roomCode: string,
+    guestId: string,
+    action: string,
+    value?: number
+  ) =>
+    safeInvoke<void>("jam_remote_control", { hostUrl, roomCode, guestId, action, value }),
+  jamRemoteQueueAdd: (
+    hostUrl: string,
+    roomCode: string,
+    guestId: string,
+    track: TrackInfo
+  ) =>
+    safeInvoke<void>("jam_remote_queue_add", { hostUrl, roomCode, guestId, track }),
+  jamRemoteVoteSkip: (hostUrl: string, roomCode: string, guestId: string) =>
+    safeInvoke<boolean>("jam_remote_vote_skip", { hostUrl, roomCode, guestId }),
+  jamRemoteReact: (hostUrl: string, roomCode: string, guestId: string, emoji: string) =>
+    safeInvoke<void>("jam_remote_react", { hostUrl, roomCode, guestId, emoji }),
 };
 
 export function ytmStreamUrl(port: number, videoId: string, token = mediaServerToken): string {

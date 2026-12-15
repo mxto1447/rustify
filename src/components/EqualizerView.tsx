@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { Info, RotateCcw, Save, Sliders, X } from "lucide-react";
-import { api } from "../api";
+import { Info, Repeat, RotateCcw, Save, Sliders, X } from "lucide-react";
+import { api, formatMs } from "../api";
 import { audioEngine, EQ_FREQUENCIES, EQ_PRESETS } from "../audioEngine";
 import type { EqProfile } from "../types";
 
@@ -10,8 +10,18 @@ interface Props {
   eqBands: number[];
   visualizerStyle: "bars" | "wave" | "halo" | "off";
   activeSource?: string;
+  crossfadeSecs: number;
+  normalizeVolume: boolean;
+  bassBoostDb: number;
+  stereoPan: number;
   onChangeEq: (enabled: boolean, preset: string, bands: number[]) => void;
   onChangeVisualizer: (style: "bars" | "wave" | "halo" | "off") => void;
+  onUpdateAudioOptions: (patch: {
+    crossfade_secs?: number;
+    normalize_volume?: boolean;
+    bass_boost_db?: number;
+    stereo_pan?: number;
+  }) => void;
 }
 
 function formatHz(hz: number): string {
@@ -24,13 +34,19 @@ const EqualizerViewInner: React.FC<Props> = ({
   eqBands,
   visualizerStyle,
   activeSource = "none",
+  crossfadeSecs,
+  normalizeVolume,
+  bassBoostDb,
+  stereoPan,
   onChangeEq,
   onChangeVisualizer,
+  onUpdateAudioOptions,
 }) => {
   const [customProfiles, setCustomProfiles] = useState<EqProfile[]>([]);
   const [profileName, setProfileName] = useState("");
   const [playbackRate, setPlaybackRate] = useState(() => audioEngine.getPlaybackRate());
   const [preampDb, setPreampDb] = useState(() => audioEngine.getPreampDb());
+  const [loopSeg, setLoopSeg] = useState(() => audioEngine.getLoopSegment());
 
   useEffect(() => {
     void api.listEqProfiles().then(setCustomProfiles).catch(() => {});
@@ -66,14 +82,16 @@ const EqualizerViewInner: React.FC<Props> = ({
     onChangeEq(true, "Personalizado", next);
   };
 
+  const supportsDsp = activeSource === "local" || activeSource === "youtube";
+
   return (
     <div>
       <div className="view-header">
         <div>
-          <div className="view-eyebrow">Audio & Visualización</div>
-          <h2 className="view-title">Ecualizador de 10 Bandas</h2>
+          <div className="view-eyebrow">Audio & DSP Sonora v2</div>
+          <h2 className="view-title">Ecualizador de 10 Bandas y Estudio</h2>
           <p className="view-subtitle">
-            Ecualizador paramétrico Web Audio para pistas locales y estilos de visualizador ambiental.
+            EQ paramétrico, Crossfade de doble deck, Normalización, Bass Boost, Balance y Bucle A-B.
           </p>
         </div>
 
@@ -101,17 +119,17 @@ const EqualizerViewInner: React.FC<Props> = ({
       <div className="glass-panel eq-scope-banner" style={{ marginBottom: 16 }}>
         <Info size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
         <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", lineHeight: 1.45 }}>
-          {activeSource === "local" || activeSource === "youtube" ? (
+          {supportsDsp ? (
             <span>
               <strong style={{ color: "var(--ink-primary)" }}>Procesamiento en vivo activo:</strong>{" "}
-              el ecualizador Web Audio de 10 bandas, preamplificador y velocidad están actuando directamente sobre el audio de{" "}
+              el EQ, Bass Boost, Normalización, Balance y Crossfade están actuando directamente sobre{" "}
               {activeSource === "youtube" ? "YouTube Music" : "tu música local"}.
             </span>
           ) : (
             <span>
-              <strong style={{ color: "var(--ink-primary)" }}>Alcance del ecualizador:</strong>{" "}
-              las 10 bandas, el preamplificador y la velocidad procesan en tiempo real pistas de{" "}
-              <strong>YouTube Music</strong> y <strong>Música Local</strong>. Con Spotify Soloist el audio se envía en modo Bit-Perfect y se muestra el visualizador ambiental.
+              <strong style={{ color: "var(--ink-primary)" }}>Alcance del estudio DSP:</strong>{" "}
+              los efectos Web Audio procesan en tiempo real pistas de <strong>YouTube Music</strong> y{" "}
+              <strong>Música Local</strong>. Spotify Soloist se mantiene en Bit-Perfect.
             </span>
           )}
         </div>
@@ -130,10 +148,7 @@ const EqualizerViewInner: React.FC<Props> = ({
           </button>
         ))}
         {customProfiles.map((prof) => (
-          <span
-            key={prof.name}
-            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
-          >
+          <span key={prof.name} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
             <button
               type="button"
               className={`pill-tab ${eqPreset === prof.name ? "active" : ""}`}
@@ -181,9 +196,7 @@ const EqualizerViewInner: React.FC<Props> = ({
             const val = eqBands[i] ?? 0;
             return (
               <div key={hz} className="eq-band-col">
-                <span className="eq-db">
-                  {val > 0 ? `+${val.toFixed(1)}` : val.toFixed(1)}
-                </span>
+                <span className="eq-db">{val > 0 ? `+${val.toFixed(1)}` : val.toFixed(1)}</span>
                 <div className="eq-vertical-wrap">
                   <input
                     type="range"
@@ -202,13 +215,13 @@ const EqualizerViewInner: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Playback Speed & Preamp Gain (Sonora audio controls for Local & YouTube Music) */}
-      <div className="glass-panel" style={{ marginBottom: 22 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 10 }}>
+      {/* Sonora DSP Suite: Speed, Preamp, Crossfade, Normalization, Bass Boost, Stereo Pan, A-B Loop */}
+      <div className="glass-panel" style={{ marginBottom: 22, display: "flex", flexDirection: "column", gap: 14 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
           <div>
-            <div style={{ fontWeight: 600, fontSize: 15 }}>Velocidad y Normalización</div>
+            <div style={{ fontWeight: 600, fontSize: 15 }}>Motor Sonora DSP (Crossfade, Bass Boost, Balance)</div>
             <div style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
-              Ajusta la velocidad de reproducción y ganancia previa para pistas locales y YouTube Music.
+              Transiciones fluidas, nivelación de volumen y ajuste fino de escenario estéreo.
             </div>
           </div>
           <span style={{ fontFamily: "var(--font-mono)", fontSize: 12.5, color: "var(--accent)" }}>
@@ -216,7 +229,7 @@ const EqualizerViewInner: React.FC<Props> = ({
           </span>
         </div>
 
-        <div className="pill-tabs" style={{ marginBottom: 14 }}>
+        <div className="pill-tabs" style={{ marginBottom: 0 }}>
           {[0.75, 0.9, 1.0, 1.1, 1.25, 1.5].map((rate) => (
             <button
               key={rate}
@@ -233,9 +246,7 @@ const EqualizerViewInner: React.FC<Props> = ({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <span style={{ fontSize: 12.5, color: "var(--ink-secondary)", minWidth: 96 }}>
-            Preamplificador
-          </span>
+          <span style={{ fontSize: 12.5, color: "var(--ink-secondary)", minWidth: 120 }}>Preamplificador</span>
           <input
             type="range"
             className="range-slider"
@@ -248,28 +259,132 @@ const EqualizerViewInner: React.FC<Props> = ({
               setPreampDb(db);
               audioEngine.setPreampDb(db);
             }}
-            style={{ flex: 1 }}
           />
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, minWidth: 52, textAlign: "right" }}>
+            {preampDb.toFixed(1)} dB
+          </span>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <span style={{ fontSize: 12.5, color: "var(--ink-secondary)", minWidth: 120 }}>Crossfade</span>
+          <input
+            type="range"
+            className="range-slider"
+            min={0}
+            max={12}
+            step={1}
+            value={crossfadeSecs}
+            onChange={(e) => onUpdateAudioOptions({ crossfade_secs: Number(e.target.value) })}
+          />
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, minWidth: 52, textAlign: "right" }}>
+            {crossfadeSecs > 0 ? `${crossfadeSecs}s` : "Off"}
+          </span>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <span style={{ fontSize: 12.5, color: "var(--ink-secondary)", minWidth: 120 }}>Bass Boost (85 Hz)</span>
+          <input
+            type="range"
+            className="range-slider"
+            min={0}
+            max={12}
+            step={0.5}
+            value={bassBoostDb}
+            onChange={(e) => onUpdateAudioOptions({ bass_boost_db: Number(e.target.value) })}
+          />
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, minWidth: 52, textAlign: "right" }}>
+            +{bassBoostDb.toFixed(1)} dB
+          </span>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <span style={{ fontSize: 12.5, color: "var(--ink-secondary)", minWidth: 120 }}>Balance Estéreo</span>
+          <input
+            type="range"
+            className="range-slider"
+            min={-1}
+            max={1}
+            step={0.05}
+            value={stereoPan}
+            onChange={(e) => onUpdateAudioOptions({ stereo_pan: Number(e.target.value) })}
+          />
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, minWidth: 52, textAlign: "right" }}>
+            {Math.abs(stereoPan) < 0.03 ? "Centro" : stereoPan < 0 ? `L ${Math.round(-stereoPan * 100)}%` : `R ${Math.round(stereoPan * 100)}%`}
+          </span>
+        </div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <button
+            type="button"
+            className={`glass-btn ${normalizeVolume ? "primary" : ""}`}
+            onClick={() => onUpdateAudioOptions({ normalize_volume: !normalizeVolume })}
+          >
+            Normalización ReplayGain: {normalizeVolume ? "Activa" : "Off"}
+          </button>
+
+          {supportsDsp && (
+            <>
+              <button
+                type="button"
+                className={`glass-btn ${loopSeg.aMs !== null ? "primary" : ""}`}
+                onClick={() => {
+                  const a = audioEngine.getProgressMs();
+                  audioEngine.setLoopSegment(a, loopSeg.bMs);
+                  setLoopSeg({ aMs: a, bMs: loopSeg.bMs });
+                }}
+              >
+                <Repeat size={13} />
+                A: {loopSeg.aMs !== null ? formatMs(loopSeg.aMs) : "Marcar"}
+              </button>
+              <button
+                type="button"
+                className={`glass-btn ${loopSeg.bMs !== null ? "primary" : ""}`}
+                onClick={() => {
+                  const b = audioEngine.getProgressMs();
+                  const a = loopSeg.aMs ?? 0;
+                  if (b > a) {
+                    audioEngine.setLoopSegment(a, b);
+                    setLoopSeg({ aMs: a, bMs: b });
+                  }
+                }}
+              >
+                B: {loopSeg.bMs !== null ? formatMs(loopSeg.bMs) : "Marcar"}
+              </button>
+              {(loopSeg.aMs !== null || loopSeg.bMs !== null) && (
+                <button
+                  type="button"
+                  className="glass-btn"
+                  onClick={() => {
+                    audioEngine.clearLoopSegment();
+                    setLoopSeg({ aMs: null, bMs: null });
+                  }}
+                >
+                  Limpiar A-B
+                </button>
+              )}
+            </>
+          )}
+
           <button
             type="button"
             className="glass-btn"
+            style={{ marginLeft: "auto" }}
             onClick={() => {
               setPreampDb(0);
               setPlaybackRate(1);
               audioEngine.setPreampDb(0);
               audioEngine.setPlaybackRate(1);
+              onUpdateAudioOptions({ bass_boost_db: 0, stereo_pan: 0 });
             }}
           >
-            0 dB / 1x
+            Restablecer DSP
           </button>
         </div>
       </div>
 
       {/* Visualizer style */}
       <div className="glass-panel">
-        <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 6 }}>
-          Estilo de visualizador suave
-        </div>
+        <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 6 }}>Estilo de visualizador suave</div>
         <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginBottom: 14 }}>
           Elige cómo se muestra el visualizador en la pantalla principal.
         </div>

@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
-const MAX_HISTORY_ENTRIES: usize = 500;
+const MAX_HISTORY_ENTRIES: usize = 2500;
 
 static SCROBBLE_HTTP: OnceLock<Client> = OnceLock::new();
 

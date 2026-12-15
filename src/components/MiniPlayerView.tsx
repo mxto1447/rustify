@@ -1,15 +1,18 @@
 import React, { useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Maximize2,
+  Minus,
   Music2,
   Pause,
   Play,
   SkipBack,
   SkipForward,
+  Sparkles,
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { formatMs } from "../api";
+import { formatMs, isTauriRuntime } from "../api";
 import rustifyIcon from "../assets/rustify-icon.png";
 import { usePlaybackProgress } from "../playbackProgressStore";
 import type { NowPlayingState } from "../types";
@@ -21,6 +24,7 @@ interface Props {
   onNext: () => void;
   onSeek: (ms: number) => void;
   onVolume: (percent: number) => void;
+  onSwitchToIsland?: () => void;
   onExitMini: () => void;
 }
 
@@ -31,6 +35,7 @@ export const MiniPlayerView: React.FC<Props> = ({
   onNext,
   onSeek,
   onVolume,
+  onSwitchToIsland,
   onExitMini,
 }) => {
   const displayProgressMs = usePlaybackProgress();
@@ -61,14 +66,36 @@ export const MiniPlayerView: React.FC<Props> = ({
           <img src={rustifyIcon} alt="Rustify" />
           <span>Rustify Mini</span>
         </div>
-        <button
-          type="button"
-          className="win-btn"
-          onClick={onExitMini}
-          title="Volver a vista completa"
-        >
-          <Maximize2 size={12} />
-        </button>
+        <div style={{ display: "flex", gap: 4 }}>
+          {onSwitchToIsland && (
+            <button
+              type="button"
+              className="win-btn"
+              onClick={onSwitchToIsland}
+              title="Cambiar a Widget Island compacto"
+            >
+              <Sparkles size={12} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="win-btn"
+            onClick={() => {
+              if (isTauriRuntime()) void getCurrentWindow().minimize();
+            }}
+            title="Minimizar"
+          >
+            <Minus size={12} />
+          </button>
+          <button
+            type="button"
+            className="win-btn"
+            onClick={onExitMini}
+            title="Volver a vista completa"
+          >
+            <Maximize2 size={12} />
+          </button>
+        </div>
       </div>
 
       <div className="mini-player-body">

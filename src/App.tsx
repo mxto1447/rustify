@@ -19,23 +19,28 @@ import { EqualizerView } from "./components/EqualizerView";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HistoryView } from "./components/HistoryView";
 import { HomeView } from "./components/HomeView";
+import { IslandWidgetView } from "./components/IslandWidgetView";
+import { JamView } from "./components/JamView";
 import { LibrarySection, LibraryView } from "./components/LibraryView";
 import { LoginView } from "./components/LoginView";
 import { LyricsView } from "./components/LyricsView";
 import { MiniPlayerView } from "./components/MiniPlayerView";
 import { NowPlayingView } from "./components/NowPlayingView";
 import { PlayerDock } from "./components/PlayerDock";
+import { PlaylistImportModal } from "./components/PlaylistImportModal";
 import { QueueDrawer } from "./components/QueueDrawer";
 import { SearchView } from "./components/SearchView";
 import { SettingsView } from "./components/SettingsView";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
+import { TrackContextMenu, type TrackContextMenuState } from "./components/TrackContextMenu";
 import { WallpaperView } from "./components/WallpaperView";
 import { YouTubeMusicView } from "./components/YouTubeMusicView";
 import type {
   AppSettings,
   ConnectDevice,
+  JamStateSnapshot,
   LyricsResponse,
   NavTab,
   NowPlayingState,
@@ -49,6 +54,7 @@ import type {
   WallpaperEngineStatus,
   WallpaperItem,
   WallpaperSettings,
+  WindowMode,
   YtmPlaylist,
 } from "./types";
 
@@ -94,6 +100,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   maloja_api_key: "",
   minimize_to_tray: true,
   ytm_auto_radio: true,
+  crossfade_secs: 0,
+  normalize_volume: false,
+  bass_boost_db: 0,
+  stereo_pan: 0,
+  lyrics_offset_ms: 0,
+  lyrics_font_scale: 1,
 };
 
 const DEFAULT_NOW_PLAYING: NowPlayingState = {
@@ -148,12 +160,12 @@ export default function App() {
   const lastSyncEpochRef = useRef<number>(Date.now());
   const lastBaseProgressRef = useRef<number>(0);
 
-  const [currentVersion, setCurrentVersion] = useState("1.4.0");
+  const [currentVersion, setCurrentVersion] = useState("2.0.0");
   const [updateInfo, setUpdateInfo] = useState<UpdateStatusInfo>({
-    current_version: "1.4.0",
-    latest_version: "1.4.0",
+    current_version: "2.0.0",
+    latest_version: "2.0.0",
     update_available: false,
-    release_title: "Rustify v1.4.0",
+    release_title: "Rustify v2.0.0",
     release_notes: null,
     published_at: null,
     html_url: "https://github.com/mxto1447/rustify/releases",
@@ -175,6 +187,34 @@ export default function App() {
   const [recentPlaylists, setRecentPlaylists] = useState<RecentPlaylistEntry[]>([]);
   const [addToPlaylistTracks, setAddToPlaylistTracks] = useState<TrackInfo[]>([]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<TrackContextMenuState | null>(null);
+  const [guestMode, setGuestMode] = useState(() => {
+    try {
+      return localStorage.getItem("rustify_guest_mode_v2") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [jamStatus, setJamStatus] = useState<JamStateSnapshot>({
+    active: false,
+    host_name: "Rustify Host",
+    room_code: "",
+    lan_url: "",
+    join_url: "",
+    port: 0,
+    permissions: { allow_controls: true, allow_queue: true, allow_vote_skip: true },
+    now_playing: null,
+    queue: [],
+    current_lyric: null,
+    participants: [],
+    vote_skip_count: 0,
+    vote_skip_required: 1,
+    reactions: [],
+  });
+  const [floatingReactions, setFloatingReactions] = useState<
+    { id: string; emoji: string; sender: string }[]
+  >([]);
   const [localVolume, setLocalVolume] = useState(80);
   const ytmQueueModeRef = useRef(ytmQueueMode);
   ytmQueueModeRef.current = ytmQueueMode;
@@ -196,10 +236,11 @@ export default function App() {
   const sleepTimerModeRef = useRef(sleepTimerMode);
   sleepTimerModeRef.current = sleepTimerMode;
   const preSleepVolumeRef = useRef(80);
-  const [miniPlayer, setMiniPlayer] = useState(false);
-  const miniPlayerRef = useRef(miniPlayer);
-  miniPlayerRef.current = miniPlayer;
+  const [windowMode, setWindowMode] = useState<WindowMode>("full");
+  const windowModeRef = useRef<WindowMode>(windowMode);
+  windowModeRef.current = windowMode;
   const savedWindowSizeRef = useRef<PhysicalSize | null>(null);
+  const restoreFullscreenOnFocusRef = useRef(false);
   const [selectedArtist, setSelectedArtist] = useState<{
     id: string;
     source: "spotify_api" | "youtube";
@@ -243,6 +284,7 @@ export default function App() {
 
   const toggleAppleFullscreen = useCallback(async (next?: boolean) => {
     const target = typeof next === "boolean" ? next : !appleFullscreenRef.current;
+    restoreFullscreenOnFocusRef.current = false;
     setAppleFullscreen(target);
     if (isTauriRuntime()) {
       try {
@@ -250,6 +292,18 @@ export default function App() {
       } catch {
         // ignore
       }
+    }
+  }, []);
+
+  const handleMinimizeFromFullscreen = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    const win = getCurrentWindow();
+    try {
+      restoreFullscreenOnFocusRef.current = true;
+      await win.setFullscreen(false);
+      await win.minimize();
+    } catch {
+      // ignore
     }
   }, []);
 
@@ -274,20 +328,31 @@ export default function App() {
     [showToast]
   );
 
-  const toggleMiniPlayer = useCallback(async (next?: boolean) => {
-    const target = typeof next === "boolean" ? next : !miniPlayerRef.current;
-    setMiniPlayer(target);
-    if (target) {
+  const switchWindowMode = useCallback(async (target: WindowMode) => {
+    setWindowMode(target);
+    if (target !== "full") {
       setZenMode(false);
       setPaletteOpen(false);
+      if (appleFullscreenRef.current) {
+        restoreFullscreenOnFocusRef.current = false;
+        setAppleFullscreen(false);
+      }
     }
     if (!isTauriRuntime()) return;
     const win = getCurrentWindow();
     try {
-      if (target) {
-        savedWindowSizeRef.current = await win.innerSize();
-        await win.setMinSize(new LogicalSize(360, 140));
-        await win.setSize(new LogicalSize(400, 156));
+      if (target !== "full") {
+        if (windowModeRef.current === "full") {
+          savedWindowSizeRef.current = await win.innerSize();
+        }
+        await win.setFullscreen(false);
+        if (target === "island") {
+          await win.setMinSize(new LogicalSize(320, 68));
+          await win.setSize(new LogicalSize(390, 78));
+        } else {
+          await win.setMinSize(new LogicalSize(360, 140));
+          await win.setSize(new LogicalSize(400, 156));
+        }
         await win.setAlwaysOnTop(true);
       } else {
         await win.setAlwaysOnTop(false);
@@ -302,6 +367,36 @@ export default function App() {
       // ignore
     }
   }, []);
+
+  const toggleMiniPlayer = useCallback(
+    async (next?: boolean) => {
+      const target: WindowMode =
+        typeof next === "boolean"
+          ? next
+            ? "mini"
+            : "full"
+          : windowModeRef.current === "mini"
+            ? "full"
+            : "mini";
+      await switchWindowMode(target);
+    },
+    [switchWindowMode]
+  );
+
+  const toggleIslandWidget = useCallback(
+    async (next?: boolean) => {
+      const target: WindowMode =
+        typeof next === "boolean"
+          ? next
+            ? "island"
+            : "full"
+          : windowModeRef.current === "island"
+            ? "full"
+            : "island";
+      await switchWindowMode(target);
+    },
+    [switchWindowMode]
+  );
 
   const persistSettings = useCallback((next: AppSettings) => {
     setSettings(next);
@@ -475,6 +570,10 @@ export default function App() {
       setIsVisible(vis);
       setIsFocused(foc);
       void api.setUiVisibility(vis && foc);
+      if (vis && foc && restoreFullscreenOnFocusRef.current && appleFullscreenRef.current && isTauriRuntime()) {
+        restoreFullscreenOnFocusRef.current = false;
+        void getCurrentWindow().setFullscreen(true).catch(() => {});
+      }
       if (vis && foc && soloistPairedRef.current) {
         if (nowPlayingRef.current.is_playing && nowPlayingRef.current.source !== "local") {
           const elapsed = Math.max(0, Date.now() - lastSyncEpochRef.current);
@@ -554,6 +653,7 @@ export default function App() {
     let unlistenPlayback: (() => void) | null = null;
     let unlistenUpdate: (() => void) | null = null;
     let unlistenTray: (() => void) | null = null;
+    let unlistenJam: (() => void) | null = null;
     let updateCheckTimer: number | null = null;
 
     const init = async () => {
@@ -578,6 +678,10 @@ export default function App() {
         setRedirectUri(info.oauth_redirect_uri);
         setSoloistStatus(info.soloist_status);
         audioEngine.setEq(info.settings.eq_enabled, info.settings.eq_bands);
+        audioEngine.setCrossfadeSecs(info.settings.crossfade_secs ?? 0);
+        audioEngine.setNormalizeVolume(Boolean(info.settings.normalize_volume));
+        audioEngine.setBassBoostDb(info.settings.bass_boost_db ?? 0);
+        audioEngine.setStereoPan(info.settings.stereo_pan ?? 0);
       } catch {
         // ignore
       } finally {
@@ -613,6 +717,44 @@ export default function App() {
           else if (ev.payload === "next") void handleNextRef.current();
           else if (ev.payload === "prev") void handlePrevRef.current();
         });
+        unlistenJam = await listen<{
+          kind: string;
+          action?: string;
+          value?: number;
+          track?: TrackInfo;
+          sender?: string;
+          name?: string;
+          emoji?: string;
+        }>("jam-action", (ev) => {
+          const p = ev.payload;
+          if (!p) return;
+          if (p.kind === "guest_joined") {
+            showToast(`${p.name || "Invitado"} se unió al Jam`);
+            void api.jamGetStatus().then(setJamStatus).catch(() => {});
+          } else if (p.kind === "control") {
+            if (p.action === "play_pause") void handleTogglePlayRef.current();
+            else if (p.action === "next") void handleNextRef.current();
+            else if (p.action === "prev") void handlePrevRef.current();
+            else if (p.action === "volume" && typeof p.value === "number") {
+              void handleVolumeRef.current(Math.max(0, Math.min(100, Math.round(p.value))));
+            }
+          } else if (p.kind === "queue_add" && p.track) {
+            void handleAddToQueueRef.current(p.track);
+            showToast(`${p.sender || "Invitado"} añadió: ${p.track.title}`);
+          } else if (p.kind === "vote_skip_triggered") {
+            showToast("Vote-Skip completado — saltando pista");
+            void handleNextRef.current();
+          } else if (p.kind === "reaction" && p.emoji) {
+            const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            setFloatingReactions((prev) => [
+              ...prev.slice(-6),
+              { id, emoji: p.emoji!, sender: p.sender || "Jam" },
+            ]);
+            window.setTimeout(() => {
+              setFloatingReactions((prev) => prev.filter((r) => r.id !== id));
+            }, 3200);
+          }
+        });
       }
 
       await rescanWallpapers();
@@ -639,6 +781,7 @@ export default function App() {
       unlistenPlayback?.();
       unlistenUpdate?.();
       unlistenTray?.();
+      unlistenJam?.();
     };
   }, [rescanWallpapers, rescanLocalMusic, syncSoloistStatus, syncNowPlaying]);
 
@@ -1228,6 +1371,63 @@ export default function App() {
     showToast,
   ]);
 
+  // Keep AudioEngine DSP synced with settings
+  useEffect(() => {
+    audioEngine.setCrossfadeSecs(settings.crossfade_secs ?? 0);
+    audioEngine.setNormalizeVolume(Boolean(settings.normalize_volume));
+    audioEngine.setBassBoostDb(settings.bass_boost_db ?? 0);
+    audioEngine.setStereoPan(settings.stereo_pan ?? 0);
+  }, [
+    settings.crossfade_secs,
+    settings.normalize_volume,
+    settings.bass_boost_db,
+    settings.stereo_pan,
+  ]);
+
+  // Crossfade auto-advance before silence
+  useEffect(() => {
+    audioEngine.onNearEnd(() => {
+      if (sleepTimerModeRef.current === "end_of_track") return;
+      if (nowPlayingRef.current.repeat_mode === "track") return;
+      if (localActiveTrackRef.current) {
+        void handleNextRef.current();
+      }
+    });
+    return () => audioEngine.onNearEnd(null);
+  }, []);
+
+  // Sync Jam host state when active
+  useEffect(() => {
+    if (!jamStatus.active) return;
+    const syncJam = () => {
+      const syncedMs = getPlaybackProgressMs() + (settingsRef.current.lyrics_offset_ms ?? 0);
+      let lyricText: string | null = null;
+      if (lyrics?.synced && lyrics.lines.length > 0) {
+        for (let i = 0; i < lyrics.lines.length; i++) {
+          if (lyrics.lines[i].time_ms <= syncedMs + 280) {
+            lyricText = lyrics.lines[i].text || null;
+          } else {
+            break;
+          }
+        }
+      }
+      const activeQueue =
+        nowPlayingRef.current.source === "youtube"
+          ? ytmQueueRef.current.filter((t) => t.id !== localActiveTrackRef.current?.id)
+          : queue.queue;
+      void api
+        .jamSyncState(
+          { ...nowPlayingRef.current, progress_ms: getPlaybackProgressMs() },
+          activeQueue.slice(0, 25),
+          lyricText
+        )
+        .catch(() => {});
+    };
+    syncJam();
+    const id = window.setInterval(syncJam, 1200);
+    return () => window.clearInterval(id);
+  }, [jamStatus.active, nowPlaying, lyrics, queue.queue]);
+
   const handleTogglePlayRef = useRef(handleTogglePlay);
   handleTogglePlayRef.current = handleTogglePlay;
   const handleNextRef = useRef(handleNext);
@@ -1270,6 +1470,9 @@ export default function App() {
     },
     [nowPlaying.source]
   );
+
+  const handleVolumeRef = useRef(handleVolume);
+  handleVolumeRef.current = handleVolume;
 
   const handleSetSleepTimer = useCallback(
     (mode: "off" | "countdown" | "end_of_track", minutes = 15) => {
@@ -1757,7 +1960,7 @@ export default function App() {
   // Global keyboard shortcuts (Sonora navigation + media controls)
   const mutePrevVolRef = useRef(80);
   useEffect(() => {
-    if (!hasSpotifySession(soloistStatus) && !localActiveTrack) return;
+    if (!hasSpotifySession(soloistStatus) && !localActiveTrack && !guestMode) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const typing =
@@ -1880,6 +2083,7 @@ export default function App() {
     toggleAppleFullscreen,
     soloistStatus,
     localActiveTrack,
+    guestMode,
     shortcutsOpen,
     addToPlaylistTracks.length,
     coverLightbox,
@@ -2071,7 +2275,62 @@ export default function App() {
     void handleInstallUpdate();
   }, [handleInstallUpdate]);
 
-  const showOnboarding = !hasSpotifySession(soloistStatus);
+  const enableGuestMode = useCallback(() => {
+    try {
+      localStorage.setItem("rustify_guest_mode_v2", "1");
+    } catch {
+      // ignore
+    }
+    setGuestMode(true);
+    setActiveTab("youtube");
+    showToast("Entraste en modo libre (YouTube Music, Local y Fondos)");
+  }, [showToast]);
+
+  const disableGuestModeForWizard = useCallback(() => {
+    try {
+      localStorage.removeItem("rustify_guest_mode_v2");
+    } catch {
+      // ignore
+    }
+    setGuestMode(false);
+  }, []);
+
+  const openTrackContextMenu = useCallback((track: TrackInfo, e: React.MouseEvent) => {
+    setContextMenu({ track, x: e.clientX, y: e.clientY });
+  }, []);
+
+  const handlePlayNextTrack = useCallback(
+    (track: TrackInfo) => {
+      if (track.source === "youtube") {
+        setYtmQueue((prev) => {
+          const filtered = prev.filter((t) => t.id !== track.id);
+          const curIdx = localActiveTrackRef.current
+            ? filtered.findIndex((t) => t.id === localActiveTrackRef.current!.id)
+            : -1;
+          const next = [...filtered];
+          next.splice(curIdx >= 0 ? curIdx + 1 : 0, 0, track);
+          ytmQueueRef.current = next;
+          return next;
+        });
+        showToast(`Se reproducirá siguiente: ${track.title}`);
+        return;
+      }
+      void handleAddToQueueRef.current(track);
+    },
+    [showToast]
+  );
+
+  const handleCopyTrackInfo = useCallback(
+    (track: TrackInfo) => {
+      const text = track.artist ? `${track.title} — ${track.artist}` : track.title;
+      void navigator.clipboard.writeText(text).then(() => {
+        showToast(`Copiado: ${text}`);
+      });
+    },
+    [showToast]
+  );
+
+  const showOnboarding = !hasSpotifySession(soloistStatus) && !guestMode;
 
   return (
     <div
@@ -2104,8 +2363,20 @@ export default function App() {
           onLoginWithRefreshToken={handleLoginWithRefreshToken}
           onActivateSoloist={handleActivateSoloist}
           onOpenSpotifyDesktop={api.openSpotifyDesktop}
+          onContinueWithoutSpotify={enableGuestMode}
         />
-      ) : miniPlayer ? (
+      ) : windowMode === "island" ? (
+        <IslandWidgetView
+          nowPlaying={nowPlaying}
+          lyrics={lyrics}
+          lyricsOffsetMs={settings.lyrics_offset_ms ?? 0}
+          onTogglePlay={() => void handleTogglePlay()}
+          onPrev={() => void handlePrev()}
+          onNext={() => void handleNext()}
+          onSwitchToMini={() => void switchWindowMode("mini")}
+          onExitIsland={() => void switchWindowMode("full")}
+        />
+      ) : windowMode === "mini" ? (
         <MiniPlayerView
           nowPlaying={nowPlaying}
           onTogglePlay={() => void handleTogglePlay()}
@@ -2113,6 +2384,7 @@ export default function App() {
           onNext={() => void handleNext()}
           onSeek={(ms) => void handleSeek(ms)}
           onVolume={(v) => void handleVolume(v)}
+          onSwitchToIsland={() => void switchWindowMode("island")}
           onExitMini={() => void toggleMiniPlayer(false)}
         />
       ) : (
@@ -2125,13 +2397,20 @@ export default function App() {
             latestUpdateVersion={
               updateInfo.update_available ? updateInfo.latest_version : null
             }
+            jamActive={jamStatus.active}
+            jamParticipantCount={jamStatus.participants.length}
             onToggleZen={onTitleToggleZen}
             onToggleMiniPlayer={() => void toggleMiniPlayer(true)}
+            onToggleIsland={() => void toggleIslandWidget(true)}
             onOpenSearch={onOpenSearchTab}
             onOpenCommandPalette={() => setPaletteOpen(true)}
             onOpenShortcuts={() => setShortcutsOpen(true)}
             onOpenWallpaper={onOpenWallpaperTab}
             onOpenChangelog={onOpenChangelogTab}
+            onOpenJam={() => {
+              setZenMode(false);
+              setActiveTab("jam");
+            }}
           />
 
           <div className="app-body">
@@ -2149,9 +2428,11 @@ export default function App() {
               selectedYtmPlaylistId={selectedYtmPlaylistId}
               soloistStatus={soloistStatus}
               builtinReady={builtinReady}
+              jamActive={jamStatus.active}
               onSelectTab={onSidebarSelectTab}
               onSelectPlaylist={onSidebarSelectPlaylist}
               onSelectYtmPlaylist={onSidebarSelectYtmPlaylist}
+              onOpenImportModal={() => setImportModalOpen(true)}
               onToggleCollapse={onSidebarToggleCollapse}
             />
 
@@ -2187,6 +2468,7 @@ export default function App() {
                   onOpenSettings={onOpenSettingsTab}
                   onOpenArtist={openArtistPage}
                   onOpenAlbum={openAlbumPage}
+                  onTrackContextMenu={openTrackContextMenu}
                 />
               )}
 
@@ -2236,6 +2518,8 @@ export default function App() {
                   externalQuery={extSearchQuery}
                   onPlayTrack={onPlayTrackStable}
                   onAddToQueue={onAddToQueueStable}
+                  onStartRadio={(tr) => void handleStartRadio(tr)}
+                  onTrackContextMenu={openTrackContextMenu}
                   onOpenSettings={onOpenSettingsTab}
                   onOpenArtist={openArtistPage}
                   onOpenAlbum={openAlbumPage}
@@ -2274,6 +2558,9 @@ export default function App() {
                   onStartRadio={(tr) => void handleStartRadio(tr)}
                   onOpenArtist={openArtistPage}
                   onOpenAlbum={openAlbumPage}
+                  onTrackContextMenu={openTrackContextMenu}
+                  onOpenImportModal={() => setImportModalOpen(true)}
+                  onShowToast={showToast}
                 />
               )}
 
@@ -2295,6 +2582,17 @@ export default function App() {
                   onOpenSettings={onOpenSettingsTab}
                   onOpenArtist={openArtistPage}
                   onOpenAlbum={openAlbumPage}
+                  onTrackContextMenu={openTrackContextMenu}
+                  onShowToast={showToast}
+                />
+              )}
+
+              {activeTab === "jam" && (
+                <JamView
+                  hostDisplayName={spotifyUser || "Rustify Host"}
+                  jamStatus={jamStatus}
+                  onStatusChange={setJamStatus}
+                  onShowToast={showToast}
                 />
               )}
 
@@ -2303,6 +2601,7 @@ export default function App() {
                   spotifyConnected={spotifyConnected}
                   activeTrackId={nowPlaying.track?.id ?? null}
                   onPlayTrack={onPlayTrackStable}
+                  onTrackContextMenu={openTrackContextMenu}
                   onOpenAlbum={openAlbumPage}
                   onOpenArtist={openArtistPage}
                 />
@@ -2319,6 +2618,7 @@ export default function App() {
                   onAddToYtmPlaylist={(tr) => setAddToPlaylistTracks([tr])}
                   onOpenAlbum={openAlbumPage}
                   onStartRadio={(tr) => void handleStartRadio(tr)}
+                  onTrackContextMenu={openTrackContextMenu}
                 />
               )}
 
@@ -2335,6 +2635,7 @@ export default function App() {
                   onOpenCoverLightbox={(url, title, subtitle) =>
                     setCoverLightbox({ url, title, subtitle })
                   }
+                  onTrackContextMenu={openTrackContextMenu}
                 />
               )}
 
@@ -2344,6 +2645,10 @@ export default function App() {
                   lyrics={lyrics}
                   loading={lyricsLoading}
                   romanizationEnabled={settings.lyrics_romanization}
+                  offsetMs={settings.lyrics_offset_ms ?? 0}
+                  fontScale={settings.lyrics_font_scale ?? 1}
+                  onChangeOffset={(ms) => updateSettingsPatch({ lyrics_offset_ms: ms })}
+                  onChangeFontScale={(scale) => updateSettingsPatch({ lyrics_font_scale: scale })}
                   onToggleRomanization={() =>
                     updateSettingsPatch({
                       lyrics_romanization: !settings.lyrics_romanization,
@@ -2373,8 +2678,13 @@ export default function App() {
                   eqBands={settings.eq_bands}
                   visualizerStyle={settings.visualizer_style}
                   activeSource={nowPlaying.source}
+                  crossfadeSecs={settings.crossfade_secs ?? 0}
+                  normalizeVolume={Boolean(settings.normalize_volume)}
+                  bassBoostDb={settings.bass_boost_db ?? 0}
+                  stereoPan={settings.stereo_pan ?? 0}
                   onChangeEq={onChangeEqStable}
                   onChangeVisualizer={onChangeVisualizerStable}
+                  onUpdateAudioOptions={(patch) => updateSettingsPatch(patch)}
                 />
               )}
 
@@ -2401,6 +2711,9 @@ export default function App() {
                   soloistApiKey={settings.soloist_api_key}
                   soloistExePath={settings.soloist_exe_path}
                   soloistStatus={soloistStatus}
+                  weStatus={weStatus}
+                  jamActive={jamStatus.active}
+                  guestMode={guestMode}
                   onUpdateSettings={updateSettingsPatch}
                   onShowToast={showToast}
                   onLogin={async (cid, csec, redir) => {
@@ -2436,6 +2749,13 @@ export default function App() {
                   onStopSoloist={handleStopSoloist}
                   onActivateSoloist={handleActivateSoloist}
                   onOpenSpotifyDesktop={() => void api.openSpotifyDesktop()}
+                  onOpenLoginWizard={disableGuestModeForWizard}
+                  onOpenJam={() => {
+                    setZenMode(false);
+                    setActiveTab("jam");
+                  }}
+                  onAddLocalFolder={onAddLocalFolderStable}
+                  onRescanLocal={onRescanLocalStable}
                 />
               )}
               </ErrorBoundary>
@@ -2451,6 +2771,8 @@ export default function App() {
             builtinReady={builtinReady}
             ytmFavoriteIds={ytmFavoriteIds}
             ytmRadioActive={ytmQueueMode === "radio" && Boolean(ytmRadioSeed)}
+            jamActive={jamStatus.active}
+            jamParticipantCount={jamStatus.participants.length}
             sleepTimerMode={sleepTimerMode}
             sleepTimerRemainingSec={sleepTimerRemainingSec}
             onSetSleepTimer={handleSetSleepTimer}
@@ -2483,8 +2805,13 @@ export default function App() {
               setZenMode(false);
               setActiveTab("wallpaper");
             }}
+            onOpenJam={() => {
+              setZenMode(false);
+              setActiveTab("jam");
+            }}
             onOpenNowPlaying={() => setActiveTab("now")}
             onOpenFullscreen={() => void toggleAppleFullscreen(true)}
+            onShowToast={showToast}
           />
 
           <AppleMusicFullscreen
@@ -2493,8 +2820,12 @@ export default function App() {
             lyrics={lyrics}
             lyricsLoading={lyricsLoading}
             romanizationEnabled={settings.lyrics_romanization}
+            lyricsOffsetMs={settings.lyrics_offset_ms ?? 0}
             spotifyConnected={spotifyConnected}
             onClose={() => void toggleAppleFullscreen(false)}
+            onMinimizeWindow={() => void handleMinimizeFromFullscreen()}
+            onSwitchToIsland={() => void switchWindowMode("island")}
+            onChangeLyricsOffset={(ms) => updateSettingsPatch({ lyrics_offset_ms: ms })}
             onToggleRomanization={() =>
               updateSettingsPatch({
                 lyrics_romanization: !settings.lyrics_romanization,
@@ -2548,8 +2879,27 @@ export default function App() {
               ytmQueueRef.current = next;
               setYtmQueue(next);
             }}
+            onReorderQueue={(fromIdx, toIdx) => {
+              if (!localActiveTrack) return;
+              const upcoming = ytmQueue.filter((t) => t.id !== localActiveTrack.id);
+              if (fromIdx < 0 || toIdx < 0 || fromIdx >= upcoming.length || toIdx >= upcoming.length) return;
+              const moved = [...upcoming];
+              const [item] = moved.splice(fromIdx, 1);
+              moved.splice(toIdx, 0, item);
+              const next = [localActiveTrack, ...moved];
+              ytmQueueRef.current = next;
+              setYtmQueue(next);
+            }}
+            onClearQueue={() => {
+              if (!localActiveTrack) return;
+              const next = [localActiveTrack];
+              ytmQueueRef.current = next;
+              setYtmQueue(next);
+              showToast("Cola siguiente vaciada");
+            }}
             onSaveQueueAsPlaylist={(allTracks) => setAddToPlaylistTracks(allTracks)}
             onRefreshRadio={(seed) => void handleStartRadio(seed)}
+            onTrackContextMenu={openTrackContextMenu}
           />
 
           <AddToYtmPlaylistModal
@@ -2559,6 +2909,32 @@ export default function App() {
             onClose={() => setAddToPlaylistTracks([])}
             onAddTrackToPlaylist={handleAddTrackToYtmPlaylist}
             onCreatePlaylistWithTracks={handleCreateYtmPlaylist}
+          />
+
+          <PlaylistImportModal
+            open={importModalOpen}
+            spotifyConnected={spotifyConnected}
+            spotifyPlaylists={playlists}
+            localTracks={localTracks}
+            onClose={() => setImportModalOpen(false)}
+            onCreateYtmPlaylist={handleCreateYtmPlaylist}
+            onShowToast={showToast}
+          />
+
+          <TrackContextMenu
+            menu={contextMenu}
+            spotifyConnected={spotifyConnected}
+            ytmFavoriteIds={ytmFavoriteIds}
+            onClose={() => setContextMenu(null)}
+            onPlayNow={onPlayTrackStable}
+            onPlayNext={handlePlayNextTrack}
+            onAddToQueue={onAddToQueueStable}
+            onStartRadio={(tr) => void handleStartRadio(tr)}
+            onToggleYtmFavorite={toggleYtmFavorite}
+            onAddToYtmPlaylist={(tr) => setAddToPlaylistTracks([tr])}
+            onOpenArtist={openArtistPage}
+            onOpenAlbum={openAlbumPage}
+            onCopyInfo={handleCopyTrackInfo}
           />
 
           <ShortcutsModal
@@ -2587,6 +2963,7 @@ export default function App() {
               setActiveTab("now");
             }}
             onToggleMiniPlayer={() => void toggleMiniPlayer()}
+            onToggleIsland={() => void toggleIslandWidget()}
             onSetSleepTimer={handleSetSleepTimer}
             onToggleRomanization={() =>
               updateSettingsPatch({ lyrics_romanization: !settings.lyrics_romanization })
@@ -2626,6 +3003,17 @@ export default function App() {
             }}
           />
         </>
+      )}
+
+      {floatingReactions.length > 0 && (
+        <div className="jam-reaction-stage" aria-hidden="true">
+          {floatingReactions.map((r) => (
+            <div key={r.id} className="jam-reaction-bubble">
+              <span style={{ fontSize: 18 }}>{r.emoji}</span>
+              <span style={{ color: "var(--ink-secondary)", fontSize: 11.5 }}>{r.sender}</span>
+            </div>
+          ))}
+        </div>
       )}
 
       {toast && <div className="toast">{toast}</div>}

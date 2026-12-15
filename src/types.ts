@@ -93,6 +93,12 @@ export interface AppSettings {
   maloja_api_key: string;
   minimize_to_tray: boolean;
   ytm_auto_radio: boolean;
+  crossfade_secs: number;
+  normalize_volume: boolean;
+  bass_boost_db: number;
+  stereo_pan: number;
+  lyrics_offset_ms: number;
+  lyrics_font_scale: number;
 }
 
 export interface RgbColor {
@@ -326,12 +332,64 @@ export interface RecentPlaylistEntry {
   played_at_epoch: number;
 }
 
+export interface M3uEntry {
+  title: string;
+  artist: string;
+  duration_ms: number;
+  raw_path: string;
+}
+
+export interface JamPermissions {
+  allow_controls: boolean;
+  allow_queue: boolean;
+  allow_vote_skip: boolean;
+}
+
+export interface JamParticipant {
+  id: string;
+  name: string;
+  joined_at_epoch: number;
+  last_seen_epoch: number;
+}
+
+export interface JamReaction {
+  id: string;
+  emoji: string;
+  sender: string;
+  timestamp_epoch: number;
+}
+
+export interface JamStateSnapshot {
+  active: boolean;
+  host_name: string;
+  room_code: string;
+  lan_url: string;
+  join_url: string;
+  port: number;
+  permissions: JamPermissions;
+  now_playing: NowPlayingState | null;
+  queue: TrackInfo[];
+  current_lyric: string | null;
+  participants: JamParticipant[];
+  vote_skip_count: number;
+  vote_skip_required: number;
+  reactions: JamReaction[];
+}
+
+export interface RemoteJoinResponse {
+  guest_id: string;
+  state: JamStateSnapshot;
+}
+
+export type WindowMode = "full" | "mini" | "island";
+
 export type NavTab =
   | "home"
   | "now"
   | "search"
   | "youtube"
   | "library"
+  | "jam"
   | "history"
   | "artist"
   | "album"

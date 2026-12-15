@@ -6,8 +6,10 @@ import {
   ListMusic,
   Mic2,
   Minimize2,
+  Minus,
   Music2,
   Pause,
+  PictureInPicture2,
   Play,
   Radio,
   Repeat,
@@ -29,8 +31,12 @@ interface Props {
   lyrics: LyricsResponse | null;
   lyricsLoading: boolean;
   romanizationEnabled: boolean;
+  lyricsOffsetMs?: number;
   spotifyConnected: boolean;
   onClose: () => void;
+  onMinimizeWindow?: () => void;
+  onSwitchToIsland?: () => void;
+  onChangeLyricsOffset?: (ms: number) => void;
   onToggleRomanization: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -49,8 +55,12 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
   lyrics,
   lyricsLoading,
   romanizationEnabled,
+  lyricsOffsetMs = 0,
   spotifyConnected,
   onClose,
+  onMinimizeWindow,
+  onSwitchToIsland,
+  onChangeLyricsOffset,
   onToggleRomanization,
   onTogglePlay,
   onPrev,
@@ -100,11 +110,12 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
     };
   }, [open, scheduleAutoHide]);
 
+  const syncedMs = displayProgressMs + lyricsOffsetMs;
   const activeIdx = (() => {
     if (!lyrics || !lyrics.synced || lyrics.lines.length === 0) return -1;
     let idx = -1;
     for (let i = 0; i < lyrics.lines.length; i++) {
-      if (lyrics.lines[i].time_ms <= displayProgressMs + 280) {
+      if (lyrics.lines[i].time_ms <= syncedMs + 280) {
         idx = i;
       } else {
         break;
@@ -235,6 +246,69 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
           >
             <ListMusic size={15} />
           </button>
+
+          {showLyrics && onChangeLyricsOffset && (
+            <div
+              className="am-icon-pill"
+              style={{ gap: 6, cursor: "default" }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => onChangeLyricsOffset(Math.max(-5000, lyricsOffsetMs - 250))}
+                title="Adelantar letra -0.25s"
+                style={{ fontWeight: 700 }}
+              >
+                -0.25s
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeLyricsOffset(0)}
+                title="Restablecer sincronización"
+                style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}
+              >
+                {lyricsOffsetMs >= 0
+                  ? `+${(lyricsOffsetMs / 1000).toFixed(2)}s`
+                  : `${(lyricsOffsetMs / 1000).toFixed(2)}s`}
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeLyricsOffset(Math.min(5000, lyricsOffsetMs + 250))}
+                title="Retrasar letra +0.25s"
+                style={{ fontWeight: 700 }}
+              >
+                +0.25s
+              </button>
+            </div>
+          )}
+
+          {onSwitchToIsland && (
+            <button
+              type="button"
+              className="am-icon-pill"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSwitchToIsland();
+              }}
+              title="Cambiar a Widget Island flotante"
+            >
+              <PictureInPicture2 size={15} />
+            </button>
+          )}
+
+          {onMinimizeWindow && (
+            <button
+              type="button"
+              className="am-icon-pill"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMinimizeWindow();
+              }}
+              title="Minimizar ventana"
+            >
+              <Minus size={15} />
+            </button>
+          )}
 
           <button
             type="button"
@@ -438,7 +512,7 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
                       key={`${line.time_ms}-${i}`}
                       ref={isCurrent ? activeLineRef : undefined}
                       className={`am-lyric-line ${depthClass} ${pastClass}`}
-                      onClick={() => onSeek(line.time_ms)}
+                      onClick={() => onSeek(Math.max(0, line.time_ms - lyricsOffsetMs))}
                       title="Clic para saltar a esta línea"
                     >
                       <div>
@@ -447,7 +521,7 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
                             <span
                               key={`${w.start_ms}-${wi}`}
                               className={`lyric-word ${
-                                isCurrent && displayProgressMs + 120 >= w.start_ms ? "sung" : ""
+                                isCurrent && syncedMs + 120 >= w.start_ms ? "sung" : ""
                               }`}
                             >
                               {w.text}

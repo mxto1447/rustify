@@ -163,6 +163,18 @@ pub struct AppSettings {
     pub minimize_to_tray: bool,
     #[serde(default = "default_true")]
     pub ytm_auto_radio: bool,
+    #[serde(default)]
+    pub crossfade_secs: f32,
+    #[serde(default)]
+    pub normalize_volume: bool,
+    #[serde(default)]
+    pub bass_boost_db: f32,
+    #[serde(default)]
+    pub stereo_pan: f32,
+    #[serde(default)]
+    pub lyrics_offset_ms: i32,
+    #[serde(default = "default_lyrics_font_scale")]
+    pub lyrics_font_scale: f32,
 }
 
 fn default_redirect_uri() -> String {
@@ -183,6 +195,10 @@ fn default_discord_client_id() -> String {
 
 fn default_discord_small_badge() -> String {
     "source".to_string()
+}
+
+fn default_lyrics_font_scale() -> f32 {
+    1.0
 }
 
 impl Default for AppSettings {
@@ -224,6 +240,12 @@ impl Default for AppSettings {
             maloja_api_key: String::new(),
             minimize_to_tray: true,
             ytm_auto_radio: true,
+            crossfade_secs: 0.0,
+            normalize_volume: false,
+            bass_boost_db: 0.0,
+            stereo_pan: 0.0,
+            lyrics_offset_ms: 0,
+            lyrics_font_scale: 1.0,
         }
     }
 }
@@ -522,4 +544,63 @@ pub struct RecentPlaylistEntry {
     pub track_count: u32,
     pub source: String, // "spotify_api" | "youtube"
     pub played_at_epoch: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct M3uEntry {
+    pub title: String,
+    pub artist: String,
+    pub duration_ms: u64,
+    pub raw_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JamPermissions {
+    pub allow_controls: bool,
+    pub allow_queue: bool,
+    pub allow_vote_skip: bool,
+}
+
+impl Default for JamPermissions {
+    fn default() -> Self {
+        Self {
+            allow_controls: true,
+            allow_queue: true,
+            allow_vote_skip: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JamParticipant {
+    pub id: String,
+    pub name: String,
+    pub joined_at_epoch: u64,
+    pub last_seen_epoch: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JamReaction {
+    pub id: String,
+    pub emoji: String,
+    pub sender: String,
+    pub timestamp_epoch: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JamStateSnapshot {
+    pub active: bool,
+    pub host_name: String,
+    pub room_code: String,
+    pub lan_url: String,
+    pub join_url: String,
+    pub port: u16,
+    pub permissions: JamPermissions,
+    pub now_playing: Option<NowPlayingState>,
+    pub queue: Vec<TrackInfo>,
+    pub current_lyric: Option<String>,
+    pub participants: Vec<JamParticipant>,
+    pub vote_skip_count: usize,
+    pub vote_skip_required: usize,
+    pub reactions: Vec<JamReaction>,
 }

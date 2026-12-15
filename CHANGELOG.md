@@ -1,5 +1,31 @@
 # Cambios
 
+## [2.0.0]
+
+Rediseño visual completo **Obsidian Aurora v2.0**, nueva paleta de colores, corrección integral del dock inferior, entrada libre sin Spotify, Jams colaborativos con QR móvil, analítica Wrapped, Crossfade/Normalización DSP y Widget Island flotante.
+
+### Novedades y correcciones
+
+- **Nueva interfaz y paletas de color v2.0:**
+  - Nuevo tema predeterminado **Obsidian Aurora**, además de los nuevos presets **Aurora Boreal** y **Amber Sunset** junto con los modos clásicos.
+  - Dock inferior flotante estilo cápsula con corrección de desbordamiento del slider de volumen sobre pantalla completa, eliminación del doble anillo de foco en Play/Pause, botón de favoritos alineado al título, tooltip de tiempo al pasar el cursor por la barra de progreso y desvanecimiento suave inferior en el área principal.
+  - Barra superior limpia con búsqueda unificada, indicador en vivo de Jam y acceso rápido al Widget Island; barra lateral con secciones de playlists colapsables e importador integrado.
+- **Usabilidad e intuición:**
+  - **Modo libre sin cuenta de Spotify:** entra directamente a YouTube Music, Música Local y Wallpaper Engine desde la pantalla inicial sin credenciales previas.
+  - **Búsqueda unificada global (`Ctrl+K`):** resultados simultáneos de Spotify, YouTube Music y biblioteca local con filtros por fuente en un solo lugar.
+  - **Ajustes en 4 pestañas + Panel de Salud del Sistema:** diagnóstico visual de Soloist, Spotify API, YouTube Music y Wallpaper Engine.
+  - **Menú contextual (clic derecho):** acciones rápidas sobre cualquier canción en listas, búsqueda, álbumes, artistas, cola e historial.
+- **Audio DSP y Letras Sonora ampliadas:**
+  - **Crossfade de doble deck (`0–12 s`)**, **Normalización de volumen (ReplayGain)**, **Bass Boost (85 Hz)**, **Balance estéreo (L/C/R)** y **Bucle A-B** interactivo.
+  - **Letras con ajuste de sincronización (`-0.25s` / `+0.25s`)** y **escala de fuente (`A-` / `A+`)** tanto en la vista de letras como en Pantalla Completa.
+  - **Cola interactiva reordenable** arrastrando canciones o usando flechas, con limpieza rápida.
+- **Pantalla Completa minimizable y Widget Island:**
+  - Botón para **minimizar la ventana directamente desde el modo pantalla completa** restaurando el fullscreen al volver, además de salto directo al **Widget Island flotante** (`390×78`) con letra sincronizada en vivo.
+- **Jams colaborativos, Control Remoto LAN (QR) y Wrapped Stats:**
+  - **Sala Jam + Companion Móvil por QR:** servidor local en red Wi-Fi (`0.0.0.0:14280`) para escanear desde el móvil o conectar otro Rustify Desktop, con permisos configurables, cola colaborativa por YouTube Music, **Vote-Skip**, lista de participantes y **reacciones con emojis flotantes en vivo**.
+  - **Estadísticas de escucha estilo Wrapped:** historial ampliado hasta 2,500 pistas, filtros (`Hoy`, `7 días`, `30 días`, `Todo`), racha diaria activa, gráfico de actividad por hora (`0–23h`) y últimos 7 días, Top 10 Artistas y Canciones, Top 5 Álbumes y botón **Copiar Wrapped**.
+  - **Importador y exportador de playlists:** convierte playlists de Spotify a YouTube Music o importa/exporta archivos `.m3u` / `.m3u8`.
+
 ## [1.4.0]
 
 Motor de YouTube Music replicado directamente de **Sonora (`ytmusic-rs`)**, Radio/Auto-Mix en YouTube Music y mejoras estéticas inspiradas en Sonora.

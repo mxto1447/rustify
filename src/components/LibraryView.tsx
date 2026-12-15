@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeft,
   Clock,
+  Download,
   FolderPlus,
   Heart,
   ListMusic,
@@ -11,7 +12,7 @@ import {
   Play,
   RefreshCw,
 } from "lucide-react";
-import { api, formatMs } from "../api";
+import { api, formatMs, isTauriRuntime } from "../api";
 import type { PlaylistSummary, TrackInfo } from "../types";
 
 export type LibrarySection = "playlists" | "liked" | "recent" | "local";
@@ -33,6 +34,8 @@ interface Props {
   onOpenSettings: () => void;
   onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
+  onTrackContextMenu?: (track: TrackInfo, e: React.MouseEvent) => void;
+  onShowToast?: (msg: string) => void;
 }
 
 const LibraryViewInner: React.FC<Props> = ({
@@ -52,6 +55,8 @@ const LibraryViewInner: React.FC<Props> = ({
   onOpenSettings,
   onOpenArtist,
   onOpenAlbum,
+  onTrackContextMenu,
+  onShowToast,
 }) => {
   const [section, setSection] = useState<LibrarySection>(
     externalSection ?? (spotifyConnected ? "playlists" : "local")
@@ -134,6 +139,12 @@ const LibraryViewInner: React.FC<Props> = ({
             key={`${tr.id}-${idx}`}
             className={`track-row ${isCurrent ? "playing" : ""}`}
             onDoubleClick={() => onPlayTrack(tr, contextUri, list.slice(idx + 1))}
+            onContextMenu={(e) => {
+              if (onTrackContextMenu) {
+                e.preventDefault();
+                onTrackContextMenu(tr, e);
+              }
+            }}
           >
             <div className="track-idx">{idx + 1}</div>
             <div className="track-art">
@@ -233,18 +244,42 @@ const LibraryViewInner: React.FC<Props> = ({
             <p className="view-subtitle">
               {externalPlaylist.owner} · {tracks.length || externalPlaylist.track_count} canciones
             </p>
-            <div style={{ display: "flex", gap: 10, marginTop: 12 }}>
+            <div style={{ display: "flex", gap: 10, marginTop: 12, flexWrap: "wrap" }}>
               {tracks.length > 0 && (
-                <button
-                  type="button"
-                  className="glass-btn primary"
-                  onClick={() =>
-                    onPlayTrack(tracks[0], externalPlaylist.uri, tracks.slice(1))
-                  }
-                >
-                  <Play size={14} fill="currentColor" />
-                  Reproducir todo
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="glass-btn primary"
+                    onClick={() =>
+                      onPlayTrack(tracks[0], externalPlaylist.uri, tracks.slice(1))
+                    }
+                  >
+                    <Play size={14} fill="currentColor" />
+                    Reproducir todo
+                  </button>
+                  <button
+                    type="button"
+                    className="glass-btn"
+                    onClick={async () => {
+                      if (!isTauriRuntime()) return;
+                      const out = await save({
+                        defaultPath: `${externalPlaylist.name}.m3u8`,
+                        filters: [{ name: "Playlist M3U", extensions: ["m3u8", "m3u"] }],
+                      });
+                      if (typeof out === "string" && out) {
+                        try {
+                          const n = await api.exportPlaylistM3u(out, externalPlaylist.name, tracks);
+                          onShowToast?.(`Exportadas ${n} pistas a .M3U`);
+                        } catch (e) {
+                          onShowToast?.(String(e));
+                        }
+                      }
+                    }}
+                  >
+                    <Download size={14} />
+                    Exportar .M3U
+                  </button>
+                </>
               )}
               <button
                 type="button"
