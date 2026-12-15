@@ -48,6 +48,7 @@ interface Props {
   onOpenSettings: () => void;
   onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
+  onTrackContextMenu?: (track: TrackInfo, e: React.MouseEvent) => void;
 }
 
 const HomeViewInner: React.FC<Props> = ({
@@ -75,6 +76,7 @@ const HomeViewInner: React.FC<Props> = ({
   onOpenSettings,
   onOpenArtist,
   onOpenAlbum,
+  onTrackContextMenu,
 }) => {
   const greeting = (() => {
     const h = new Date().getHours();
@@ -350,6 +352,12 @@ const HomeViewInner: React.FC<Props> = ({
                   onDoubleClick={() =>
                     onPlayTrack(tr, undefined, featuredTracks.slice(idx + 1))
                   }
+                  onContextMenu={(e) => {
+                    if (onTrackContextMenu) {
+                      e.preventDefault();
+                      onTrackContextMenu(tr, e);
+                    }
+                  }}
                 >
                   <div className="track-idx">{idx + 1}</div>
                   <div className="track-art">

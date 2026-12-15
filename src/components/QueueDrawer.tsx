@@ -1,5 +1,17 @@
 import React, { useEffect, useState } from "react";
-import { Clock, FolderPlus, ListMusic, Music2, Play, Radio, RefreshCw, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Clock,
+  FolderPlus,
+  ListMusic,
+  Music2,
+  Play,
+  Radio,
+  RefreshCw,
+  Trash2,
+  X,
+} from "lucide-react";
 import { api, formatMs } from "../api";
 import type { HistoryEntry, QueueState, TrackInfo } from "../types";
 
@@ -14,8 +26,11 @@ interface Props {
   onRefresh: () => void;
   onPlayTrack: (track: TrackInfo) => void;
   onRemoveQueueIndex?: (index: number) => void;
+  onReorderQueue?: (fromIndex: number, toIndex: number) => void;
+  onClearQueue?: () => void;
   onSaveQueueAsPlaylist?: (tracks: TrackInfo[]) => void;
   onRefreshRadio?: (seed: TrackInfo) => void;
+  onTrackContextMenu?: (track: TrackInfo, e: React.MouseEvent) => void;
 }
 
 export const QueueDrawer: React.FC<Props> = ({
@@ -29,11 +44,15 @@ export const QueueDrawer: React.FC<Props> = ({
   onRefresh,
   onPlayTrack,
   onRemoveQueueIndex,
+  onReorderQueue,
+  onClearQueue,
   onSaveQueueAsPlaylist,
   onRefreshRadio,
+  onTrackContextMenu,
 }) => {
   const [tab, setTab] = useState<"queue" | "history">("queue");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
 
   useEffect(() => {
     if (open && tab === "history") {
@@ -127,17 +146,31 @@ export const QueueDrawer: React.FC<Props> = ({
                     )}
                   </div>
                 )}
-                {onSaveQueueAsPlaylist && allQueueTracks.length > 0 && (
-                  <button
-                    type="button"
-                    className="glass-btn primary"
-                    style={{ width: "100%", justifyContent: "center", fontSize: 12.5 }}
-                    onClick={() => onSaveQueueAsPlaylist(allQueueTracks)}
-                  >
-                    <FolderPlus size={13} />
-                    Guardar cola ({allQueueTracks.length}) como playlist
-                  </button>
-                )}
+                <div style={{ display: "flex", gap: 6 }}>
+                  {onSaveQueueAsPlaylist && allQueueTracks.length > 0 && (
+                    <button
+                      type="button"
+                      className="glass-btn primary"
+                      style={{ flex: 1, justifyContent: "center", fontSize: 12 }}
+                      onClick={() => onSaveQueueAsPlaylist(allQueueTracks)}
+                    >
+                      <FolderPlus size={13} />
+                      Guardar cola ({allQueueTracks.length})
+                    </button>
+                  )}
+                  {onClearQueue && queue.queue.length > 0 && (
+                    <button
+                      type="button"
+                      className="glass-btn"
+                      style={{ fontSize: 12 }}
+                      onClick={onClearQueue}
+                      title="Vaciar cola siguiente"
+                    >
+                      <Trash2 size={13} />
+                      Limpiar
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -168,7 +201,7 @@ export const QueueDrawer: React.FC<Props> = ({
 
             <div>
               <div className="nav-section-label" style={{ paddingLeft: 0 }}>
-                A continuación ({queue.queue.length})
+                A continuación ({queue.queue.length}){editableQueue && queue.queue.length > 1 ? " · Arrastra para reordenar" : ""}
               </div>
               {loading ? (
                 <div style={{ fontSize: 13, color: "var(--ink-secondary)", padding: 10 }}>
@@ -183,8 +216,29 @@ export const QueueDrawer: React.FC<Props> = ({
                   {queue.queue.map((tr, idx) => (
                     <div
                       key={`${tr.id}-${idx}`}
-                      className="track-row"
-                      style={{ gridTemplateColumns: editableQueue ? "40px 1fr auto auto auto" : "40px 1fr auto auto" }}
+                      draggable={Boolean(editableQueue && onReorderQueue)}
+                      onDragStart={() => setDragIndex(idx)}
+                      onDragOver={(e) => {
+                        if (editableQueue && onReorderQueue) e.preventDefault();
+                      }}
+                      onDrop={() => {
+                        if (editableQueue && onReorderQueue && dragIndex !== null && dragIndex !== idx) {
+                          onReorderQueue(dragIndex, idx);
+                        }
+                        setDragIndex(null);
+                      }}
+                      onDragEnd={() => setDragIndex(null)}
+                      onContextMenu={(e) => {
+                        if (onTrackContextMenu) {
+                          e.preventDefault();
+                          onTrackContextMenu(tr, e);
+                        }
+                      }}
+                      className={`track-row ${dragIndex === idx ? "queue-row-dragging" : ""}`}
+                      style={{
+                        gridTemplateColumns: editableQueue ? "38px 1fr auto auto" : "38px 1fr auto auto",
+                        cursor: editableQueue ? "grab" : "default",
+                      }}
                     >
                       <div className="track-art" style={{ width: 38, height: 38 }}>
                         {tr.cover_url ? (
@@ -200,24 +254,50 @@ export const QueueDrawer: React.FC<Props> = ({
                         <div className="track-sub" title={tr.artist}>{tr.artist}</div>
                       </div>
                       <div className="track-dur">{formatMs(tr.duration_ms)}</div>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        onClick={() => onPlayTrack(tr)}
-                        title="Reproducir ahora"
-                      >
-                        <Play size={13} fill="currentColor" />
-                      </button>
-                      {editableQueue && onRemoveQueueIndex && (
+                      <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                        {editableQueue && onReorderQueue && idx > 0 && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 26, height: 26 }}
+                            onClick={() => onReorderQueue(idx, idx - 1)}
+                            title="Subir"
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                        )}
+                        {editableQueue && onReorderQueue && idx < queue.queue.length - 1 && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 26, height: 26 }}
+                            onClick={() => onReorderQueue(idx, idx + 1)}
+                            title="Bajar"
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="icon-btn"
-                          onClick={() => onRemoveQueueIndex(idx)}
-                          title="Quitar de la cola"
+                          style={{ width: 28, height: 28 }}
+                          onClick={() => onPlayTrack(tr)}
+                          title="Reproducir ahora"
                         >
-                          <X size={13} />
+                          <Play size={13} fill="currentColor" />
                         </button>
-                      )}
+                        {editableQueue && onRemoveQueueIndex && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 28, height: 28 }}
+                            onClick={() => onRemoveQueueIndex(idx)}
+                            title="Quitar de la cola"
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -235,7 +315,13 @@ export const QueueDrawer: React.FC<Props> = ({
                 <div
                   key={`${entry.track.id}-${entry.played_at_epoch}-${idx}`}
                   className="track-row"
-                  style={{ gridTemplateColumns: "40px 1fr auto auto" }}
+                  style={{ gridTemplateColumns: "38px 1fr auto auto" }}
+                  onContextMenu={(e) => {
+                    if (onTrackContextMenu) {
+                      e.preventDefault();
+                      onTrackContextMenu(entry.track, e);
+                    }
+                  }}
                 >
                   <div className="track-art" style={{ width: 38, height: 38 }}>
                     {entry.track.cover_url ? (

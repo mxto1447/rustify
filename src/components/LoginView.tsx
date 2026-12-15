@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Check, CheckCircle2, Copy, ExternalLink, KeyRound, Maximize2, Minus, RefreshCw, X } from "lucide-react";
+import { Check, CheckCircle2, Copy, ExternalLink, Headphones, KeyRound, Maximize2, Minus, RefreshCw, X } from "lucide-react";
 import { isTauriRuntime } from "../api";
 import rustifyLogo from "../assets/rustify-logo.png";
 import type { SoloistStatus } from "../types";
@@ -28,6 +28,7 @@ interface Props {
   ) => Promise<void>;
   onActivateSoloist: () => Promise<void>;
   onOpenSpotifyDesktop: () => Promise<void>;
+  onContinueWithoutSpotify: () => void;
 }
 
 export function LoginView({
@@ -42,6 +43,7 @@ export function LoginView({
   onLoginWithRefreshToken,
   onActivateSoloist,
   onOpenSpotifyDesktop,
+  onContinueWithoutSpotify,
 }: Props) {
   const [key, setKey] = useState(soloistApiKey);
   const [clientId, setClientId] = useState(spotifyClientId);
@@ -334,6 +336,16 @@ export function LoginView({
               </button>
             </div>
           )}
+
+          <div className="login-guest-divider">o empieza al instante sin credenciales</div>
+          <button
+            type="button"
+            className="login-guest-btn"
+            onClick={onContinueWithoutSpotify}
+          >
+            <Headphones size={15} />
+            Entrar sin Spotify (YouTube Music, Música Local y Fondos)
+          </button>
         </form>
       </main>
     </div>

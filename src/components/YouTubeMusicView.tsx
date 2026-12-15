@@ -1,10 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
+import { save } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
   Disc3,
+  Download,
   Edit3,
+  FolderInput,
   FolderPlus,
   Heart,
   ListMusic,
@@ -19,7 +22,7 @@ import {
   User,
   Youtube,
 } from "lucide-react";
-import { api, formatMs } from "../api";
+import { api, formatMs, isTauriRuntime } from "../api";
 import type {
   AlbumSummary,
   ArtistSummary,
@@ -55,6 +58,9 @@ interface Props {
   onStartRadio: (track: TrackInfo) => void;
   onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
+  onTrackContextMenu?: (track: TrackInfo, e: React.MouseEvent) => void;
+  onOpenImportModal?: () => void;
+  onShowToast?: (msg: string) => void;
 }
 
 const EqBarsMini = () => (
@@ -116,6 +122,9 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
   onStartRadio,
   onOpenArtist,
   onOpenAlbum,
+  onTrackContextMenu,
+  onOpenImportModal,
+  onShowToast,
 }) => {
   const [query, setQuery] = useState(externalQuery || "");
   const [ytmTab, setYtmTab] = useState<"explore" | "playlists" | "favorites">(
@@ -375,6 +384,17 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
             <Heart size={12} style={{ marginRight: 6, verticalAlign: -1 }} />
             Favoritos ({favorites.length})
           </button>
+          {onOpenImportModal && (
+            <button
+              type="button"
+              className="pill-tab"
+              onClick={onOpenImportModal}
+              title="Importar .M3U o convertir playlist de Spotify a YouTube Music"
+            >
+              <FolderInput size={12} style={{ marginRight: 6, verticalAlign: -1 }} />
+              Importar / Convertir
+            </button>
+          )}
         </div>
       )}
 
@@ -435,6 +455,12 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                     key={tr.id}
                     className={`track-row ${activeTrackId === tr.id ? "playing" : ""}`}
                     onDoubleClick={() => playDiscoveryTrack(tr, tracks, idx)}
+                    onContextMenu={(e) => {
+                      if (onTrackContextMenu) {
+                        e.preventDefault();
+                        onTrackContextMenu(tr, e);
+                      }
+                    }}
                   >
                     <div className="track-idx">
                       {activeTrackId === tr.id ? <EqBarsMini /> : idx + 1}
@@ -633,6 +659,34 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                     <Edit3 size={14} />
                     Editar
                   </button>
+                  {selectedPlaylist.tracks.length > 0 && (
+                    <button
+                      type="button"
+                      className="glass-btn"
+                      onClick={async () => {
+                        if (!isTauriRuntime()) return;
+                        const out = await save({
+                          defaultPath: `${selectedPlaylist.name}.m3u8`,
+                          filters: [{ name: "Playlist M3U", extensions: ["m3u8", "m3u"] }],
+                        });
+                        if (typeof out === "string" && out) {
+                          try {
+                            const n = await api.exportPlaylistM3u(
+                              out,
+                              selectedPlaylist.name,
+                              selectedPlaylist.tracks
+                            );
+                            onShowToast?.(`Exportadas ${n} pistas a .M3U`);
+                          } catch (e) {
+                            onShowToast?.(String(e));
+                          }
+                        }
+                      }}
+                    >
+                      <Download size={14} />
+                      Exportar .M3U
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="glass-btn"
@@ -660,6 +714,12 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                     key={tr.id}
                     className={`track-row ${activeTrackId === tr.id ? "playing" : ""}`}
                     onDoubleClick={() => onPlayPlaylist(selectedPlaylist, pIdx, false)}
+                    onContextMenu={(e) => {
+                      if (onTrackContextMenu) {
+                        e.preventDefault();
+                        onTrackContextMenu(tr, e);
+                      }
+                    }}
                   >
                     <div className="track-idx">
                       {activeTrackId === tr.id ? <EqBarsMini /> : pIdx + 1}
@@ -862,6 +922,12 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                 key={tr.id}
                 className={`track-row ${activeTrackId === tr.id ? "playing" : ""}`}
                 onDoubleClick={() => onPlayTrack(tr, undefined, favorites.slice(fIdx + 1))}
+                onContextMenu={(e) => {
+                  if (onTrackContextMenu) {
+                    e.preventDefault();
+                    onTrackContextMenu(tr, e);
+                  }
+                }}
               >
                 <div className="track-idx">
                   {activeTrackId === tr.id ? <EqBarsMini /> : fIdx + 1}
@@ -903,6 +969,12 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                     key={tr.id}
                     className={`track-row ${activeTrackId === tr.id ? "playing" : ""}`}
                     onDoubleClick={() => playDiscoveryTrack(tr, sec.tracks, tIdx)}
+                    onContextMenu={(e) => {
+                      if (onTrackContextMenu) {
+                        e.preventDefault();
+                        onTrackContextMenu(tr, e);
+                      }
+                    }}
                   >
                     <div className="track-idx">
                       {activeTrackId === tr.id ? <EqBarsMini /> : tIdx + 1}

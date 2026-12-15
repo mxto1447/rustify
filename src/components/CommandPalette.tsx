@@ -12,6 +12,7 @@ import {
   Palette,
   PictureInPicture2,
   Play,
+  Radio,
   Search,
   Settings,
   Sliders,
@@ -41,6 +42,7 @@ interface Props {
   onToggleFullscreen: () => void;
   onToggleZen: () => void;
   onToggleMiniPlayer: () => void;
+  onToggleIsland: () => void;
   onSetSleepTimer: (mode: "off" | "countdown" | "end_of_track", minutes?: number) => void;
   onToggleRomanization: () => void;
   onToggleDiscordRpc: () => void;
@@ -58,6 +60,7 @@ export const CommandPalette: React.FC<Props> = ({
   onToggleFullscreen,
   onToggleZen,
   onToggleMiniPlayer,
+  onToggleIsland,
   onSetSleepTimer,
   onToggleRomanization,
   onToggleDiscordRpc,
@@ -82,7 +85,8 @@ export const CommandPalette: React.FC<Props> = ({
       { id: "nav-search", label: "Ir a Buscar (Spotify)", group: "Navegación", hint: "Ctrl K", icon: <Search size={15} />, run: () => onSelectTab("search") },
       { id: "nav-ytm", label: "Ir a YouTube Music", group: "Navegación", hint: "Alt 4", icon: <Youtube size={15} />, run: () => onSelectTab("youtube") },
       { id: "nav-lib", label: "Ir a Biblioteca", group: "Navegación", hint: "Alt 5", icon: <Library size={15} />, run: () => onSelectTab("library") },
-      { id: "nav-hist", label: "Ir a Historial y Novedades", group: "Navegación", hint: "Alt 6", icon: <Clock size={15} />, run: () => onSelectTab("history") },
+      { id: "nav-jam", label: "Ir a Jam & Control Remoto LAN", group: "Navegación", icon: <Radio size={15} />, run: () => onSelectTab("jam") },
+      { id: "nav-hist", label: "Ir a Historial y Estadísticas", group: "Navegación", hint: "Alt 6", icon: <Clock size={15} />, run: () => onSelectTab("history") },
       { id: "nav-lyrics", label: "Ir a Letras sincronizadas", group: "Navegación", hint: "L", icon: <Mic2 size={15} />, run: () => onSelectTab("lyrics") },
       { id: "nav-eq", label: "Ir a Ecualizador y Velocidad", group: "Navegación", icon: <Sliders size={15} />, run: () => onSelectTab("equalizer") },
       { id: "nav-wall", label: "Ir a Fondos Wallpaper Engine", group: "Navegación", hint: "W", icon: <Wallpaper size={15} />, run: () => onSelectTab("wallpaper") },
@@ -94,13 +98,16 @@ export const CommandPalette: React.FC<Props> = ({
       { id: "act-fs", label: "Alternar Pantalla Completa", group: "Vista", hint: "F", icon: <Maximize2 size={15} />, run: onToggleFullscreen },
       { id: "act-zen", label: "Alternar Modo Zen", group: "Vista", hint: "Z", icon: <Sparkles size={15} />, run: onToggleZen },
       { id: "act-mini", label: "Alternar Mini-Reproductor flotante", group: "Vista", icon: <PictureInPicture2 size={15} />, run: onToggleMiniPlayer },
+      { id: "act-island", label: "Alternar Widget Island flotante", group: "Vista", icon: <Sparkles size={15} />, run: onToggleIsland },
       { id: "slp-15", label: "Temporizador de apagado: 15 minutos", group: "Sonora", icon: <Moon size={15} />, run: () => onSetSleepTimer("countdown", 15) },
       { id: "slp-30", label: "Temporizador de apagado: 30 minutos", group: "Sonora", icon: <Moon size={15} />, run: () => onSetSleepTimer("countdown", 30) },
       { id: "slp-end", label: "Temporizador: Pausar al terminar pista", group: "Sonora", icon: <Moon size={15} />, run: () => onSetSleepTimer("end_of_track") },
       { id: "slp-off", label: "Cancelar temporizador de apagado", group: "Sonora", icon: <Moon size={15} />, run: () => onSetSleepTimer("off") },
       { id: "act-rom", label: "Alternar Romanización de Letras", group: "Sonora", icon: <Mic2 size={15} />, run: onToggleRomanization },
       { id: "act-rpc", label: "Alternar Discord Rich Presence", group: "Sonora", icon: <Command size={15} />, run: onToggleDiscordRpc },
-      { id: "thm-adp", label: "Tema: Adaptativo (Carátula)", group: "Temas", icon: <Palette size={15} />, run: () => onSelectTheme("adaptive") },
+      { id: "thm-adp", label: "Tema: Obsidian V2 (Adaptativo)", group: "Temas", icon: <Palette size={15} />, run: () => onSelectTheme("adaptive") },
+      { id: "thm-aur", label: "Tema: Aurora Boreal", group: "Temas", icon: <Palette size={15} />, run: () => onSelectTheme("aurora") },
+      { id: "thm-sun", label: "Tema: Amber Sunset", group: "Temas", icon: <Palette size={15} />, run: () => onSelectTheme("sunset") },
       { id: "thm-mid", label: "Tema: Medianoche", group: "Temas", icon: <Palette size={15} />, run: () => onSelectTheme("midnight") },
       { id: "thm-oled", label: "Tema: OLED Negro Puro", group: "Temas", icon: <Palette size={15} />, run: () => onSelectTheme("oled") },
       { id: "thm-nord", label: "Tema: Nord Frío", group: "Temas", icon: <Palette size={15} />, run: () => onSelectTheme("nord") },
@@ -143,6 +150,8 @@ export const CommandPalette: React.FC<Props> = ({
     onPrev,
     onToggleFullscreen,
     onToggleZen,
+    onToggleMiniPlayer,
+    onToggleIsland,
     onToggleRomanization,
     onToggleDiscordRpc,
     onSelectTheme,

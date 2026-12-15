@@ -8,6 +8,10 @@ interface Props {
   lyrics: LyricsResponse | null;
   loading: boolean;
   romanizationEnabled: boolean;
+  offsetMs: number;
+  fontScale: number;
+  onChangeOffset: (ms: number) => void;
+  onChangeFontScale: (scale: number) => void;
   onToggleRomanization: () => void;
   onSeek: (ms: number) => void;
 }
@@ -17,17 +21,22 @@ export const LyricsView: React.FC<Props> = ({
   lyrics,
   loading,
   romanizationEnabled,
+  offsetMs,
+  fontScale,
+  onChangeOffset,
+  onChangeFontScale,
   onToggleRomanization,
   onSeek,
 }) => {
   const progressMs = usePlaybackProgress();
   const activeRef = useRef<HTMLDivElement | null>(null);
+  const syncedMs = progressMs + offsetMs;
 
   const activeIdx = (() => {
     if (!lyrics || !lyrics.synced || lyrics.lines.length === 0) return -1;
     let idx = -1;
     for (let i = 0; i < lyrics.lines.length; i++) {
-      if (lyrics.lines[i].time_ms <= progressMs + 280) {
+      if (lyrics.lines[i].time_ms <= syncedMs + 280) {
         idx = i;
       } else {
         break;
@@ -54,7 +63,7 @@ export const LyricsView: React.FC<Props> = ({
             Letras sincronizadas
           </div>
           <div style={{ fontSize: 13.5, color: "var(--ink-secondary)" }}>
-            Reproduce una canción en Spotify o en tu biblioteca local para ver su letra en tiempo real (LRCLIB).
+            Reproduce una canción en Spotify, YouTube Music o tu biblioteca local para ver su letra en tiempo real.
           </div>
         </div>
       </div>
@@ -73,14 +82,57 @@ export const LyricsView: React.FC<Props> = ({
           <h2 className="view-title">{track.title}</h2>
           <p className="view-subtitle">{track.artist}</p>
         </div>
-        <button
-          type="button"
-          className={`glass-btn ${romanizationEnabled ? "primary" : ""}`}
-          onClick={onToggleRomanization}
-          title="Mostrar/ocultar romanización (japonés, coreano, cirílico)"
-        >
-          Aa / ローマ字
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="glass-btn"
+            onClick={() => onChangeOffset(Math.max(-5000, offsetMs - 250))}
+            title="Adelantar letra -0.25s"
+          >
+            -0.25s
+          </button>
+          <button
+            type="button"
+            className="glass-btn"
+            onClick={() => onChangeOffset(0)}
+            title="Restablecer sincronización de letra"
+            style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}
+          >
+            {offsetMs >= 0 ? `+${(offsetMs / 1000).toFixed(2)}s` : `${(offsetMs / 1000).toFixed(2)}s`}
+          </button>
+          <button
+            type="button"
+            className="glass-btn"
+            onClick={() => onChangeOffset(Math.min(5000, offsetMs + 250))}
+            title="Retrasar letra +0.25s"
+          >
+            +0.25s
+          </button>
+          <button
+            type="button"
+            className="glass-btn"
+            onClick={() => onChangeFontScale(Math.max(0.85, Number((fontScale - 0.1).toFixed(2))))}
+            title="Reducir tamaño de letra"
+          >
+            A-
+          </button>
+          <button
+            type="button"
+            className="glass-btn"
+            onClick={() => onChangeFontScale(Math.min(1.35, Number((fontScale + 0.1).toFixed(2))))}
+            title="Aumentar tamaño de letra"
+          >
+            A+
+          </button>
+          <button
+            type="button"
+            className={`glass-btn ${romanizationEnabled ? "primary" : ""}`}
+            onClick={onToggleRomanization}
+            title="Mostrar/ocultar romanización (japonés, coreano, cirílico)"
+          >
+            Aa / ローマ字
+          </button>
+        </div>
       </div>
 
       {loading && (
@@ -97,7 +149,7 @@ export const LyricsView: React.FC<Props> = ({
       )}
 
       {!loading && lyrics?.synced && lyrics.lines.length > 0 && (
-        <div className="lyrics-container">
+        <div className="lyrics-container" style={{ fontSize: `${fontScale}em` }}>
           {lyrics.lines.map((line, i) => {
             const isCurrent = i === activeIdx;
             const isPast = i < activeIdx;
@@ -106,7 +158,7 @@ export const LyricsView: React.FC<Props> = ({
                 key={`${line.time_ms}-${i}`}
                 ref={isCurrent ? activeRef : undefined}
                 className={`lyric-line ${isCurrent ? "current" : isPast ? "past" : ""}`}
-                onClick={() => onSeek(line.time_ms)}
+                onClick={() => onSeek(Math.max(0, line.time_ms - offsetMs))}
                 title="Clic para saltar a esta línea"
               >
                 <div>
@@ -115,7 +167,7 @@ export const LyricsView: React.FC<Props> = ({
                       <span
                         key={`${w.start_ms}-${wi}`}
                         className={`lyric-word ${
-                          isCurrent && progressMs + 120 >= w.start_ms ? "sung" : ""
+                          isCurrent && syncedMs + 120 >= w.start_ms ? "sung" : ""
                         }`}
                       >
                         {w.text}
@@ -137,7 +189,12 @@ export const LyricsView: React.FC<Props> = ({
       {!loading && !lyrics?.synced && lyrics?.plain_lyrics && (
         <div
           className="lyrics-container"
-          style={{ whiteSpace: "pre-wrap", fontSize: 20, lineHeight: 1.7, color: "rgba(244,246,250,0.85)" }}
+          style={{
+            whiteSpace: "pre-wrap",
+            fontSize: Math.round(20 * fontScale),
+            lineHeight: 1.7,
+            color: "rgba(244,246,250,0.85)",
+          }}
         >
           {lyrics.plain_lyrics}
         </div>

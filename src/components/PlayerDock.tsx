@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Cpu,
   FolderPlus,
@@ -18,6 +18,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
   Wallpaper,
@@ -36,6 +37,8 @@ interface Props {
   builtinReady: boolean;
   ytmFavoriteIds: Set<string>;
   ytmRadioActive: boolean;
+  jamActive?: boolean;
+  jamParticipantCount?: number;
   sleepTimerMode: "off" | "countdown" | "end_of_track";
   sleepTimerRemainingSec: number;
   onSetSleepTimer: (mode: "off" | "countdown" | "end_of_track", minutes?: number) => void;
@@ -53,8 +56,10 @@ interface Props {
   onToggleQueue: () => void;
   onOpenDevices: () => void;
   onOpenWallpaper: () => void;
+  onOpenJam?: () => void;
   onOpenNowPlaying: () => void;
   onOpenFullscreen: () => void;
+  onShowToast?: (msg: string) => void;
 }
 
 const SPEED_OPTIONS = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5];
@@ -68,6 +73,8 @@ const PlayerDockInner: React.FC<Props> = ({
   builtinReady,
   ytmFavoriteIds,
   ytmRadioActive,
+  jamActive = false,
+  jamParticipantCount = 0,
   sleepTimerMode,
   sleepTimerRemainingSec,
   onSetSleepTimer,
@@ -85,16 +92,38 @@ const PlayerDockInner: React.FC<Props> = ({
   onToggleQueue,
   onOpenDevices,
   onOpenWallpaper,
+  onOpenJam,
   onOpenNowPlaying,
   onOpenFullscreen,
+  onShowToast,
 }) => {
   const displayProgressMs = usePlaybackProgress();
   const [draggingPos, setDraggingPos] = useState<number | null>(null);
+  const [hoverTime, setHoverTime] = useState<{ pct: number; ms: number } | null>(null);
   const [muted, setMuted] = useState(false);
   const [prevVol, setPrevVol] = useState(80);
-  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
-  const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(() => audioEngine.getPlaybackRate());
+  const [loopSeg, setLoopSeg] = useState(() => audioEngine.getLoopSegment());
+  const toolsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const sync = () => {
+      setPlaybackRate(audioEngine.getPlaybackRate());
+      setLoopSeg(audioEngine.getLoopSegment());
+    };
+    const onDocDown = (e: MouseEvent) => {
+      if (toolsRef.current && !toolsRef.current.contains(e.target as Node)) {
+        setToolsOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    const id = window.setInterval(sync, 600);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      window.clearInterval(id);
+    };
+  }, []);
 
   const formatTimer = (sec: number) => {
     const m = Math.floor(sec / 60);
@@ -107,6 +136,12 @@ const PlayerDockInner: React.FC<Props> = ({
   const effectivePos = draggingPos ?? Math.min(displayProgressMs, duration);
   const pct = Math.min(100, Math.max(0, (effectivePos / duration) * 100));
   const supportsSpeed = nowPlaying.source === "local" || nowPlaying.source === "youtube";
+  const loopActive = loopSeg.aMs !== null && loopSeg.bMs !== null && loopSeg.bMs > loopSeg.aMs;
+  const hasActiveTool =
+    sleepTimerMode !== "off" ||
+    Math.abs(playbackRate - 1) > 0.01 ||
+    loopActive ||
+    jamActive;
 
   const toggleMute = () => {
     if (muted) {
@@ -129,12 +164,15 @@ const PlayerDockInner: React.FC<Props> = ({
         : builtinReady
           ? "Rust 320k"
           : nowPlaying.source === "local"
-            ? "Local"
-            : null;
+            ? "Audio Local"
+            : "Sin salida";
+
+  const loopAPct = loopSeg.aMs !== null ? Math.min(100, (loopSeg.aMs / duration) * 100) : null;
+  const loopBPct = loopSeg.bMs !== null ? Math.min(100, (loopSeg.bMs / duration) * 100) : null;
 
   return (
     <footer className="player-bar">
-      {/* Left: Active Track */}
+      {/* Left: Active Track with Adjacent Actions */}
       <div className="dock-track">
         <button
           type="button"
@@ -152,7 +190,7 @@ const PlayerDockInner: React.FC<Props> = ({
         </button>
 
         <div className="dock-track-text">
-          <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, maxWidth: "100%", minWidth: 0 }}>
             <button
               type="button"
               className="dock-track-title"
@@ -177,47 +215,49 @@ const PlayerDockInner: React.FC<Props> = ({
               ? track.artist || track.album
               : spotifyConnected
                 ? "Elige una pista en Inicio, Buscar o Biblioteca"
-                : "Reproduce música local o conecta Spotify"}
+                : "YouTube Music y audio local listos"}
           </div>
         </div>
 
-        {track && spotifyConnected && track.source === "spotify_api" && (
-          <button
-            type="button"
-            className={`icon-btn ${nowPlaying.is_liked ? "active" : ""}`}
-            onClick={onToggleLike}
-            title={nowPlaying.is_liked ? "Quitar de Favoritos" : "Guardar en Favoritos"}
-          >
-            <Heart size={15} fill={nowPlaying.is_liked ? "currentColor" : "none"} />
-          </button>
-        )}
-        {track && track.source === "youtube" && (
-          <>
+        <div className="dock-track-actions">
+          {track && spotifyConnected && track.source === "spotify_api" && (
             <button
               type="button"
-              className={`icon-btn ${ytmFavoriteIds.has(track.id) ? "active" : ""}`}
-              onClick={() => onToggleYtmFavorite(track)}
-              title={
-                ytmFavoriteIds.has(track.id)
-                  ? "Quitar de Favoritos de YouTube Music"
-                  : "Guardar en Favoritos de YouTube Music"
-              }
+              className={`icon-btn ${nowPlaying.is_liked ? "active" : ""}`}
+              onClick={onToggleLike}
+              title={nowPlaying.is_liked ? "Quitar de Favoritos" : "Guardar en Favoritos"}
             >
-              <Heart size={15} fill={ytmFavoriteIds.has(track.id) ? "currentColor" : "none"} />
+              <Heart size={15} fill={nowPlaying.is_liked ? "currentColor" : "none"} />
             </button>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => onAddToYtmPlaylist(track)}
-              title="Guardar en una playlist de YouTube Music"
-            >
-              <FolderPlus size={15} />
-            </button>
-          </>
-        )}
+          )}
+          {track && track.source === "youtube" && (
+            <>
+              <button
+                type="button"
+                className={`icon-btn ${ytmFavoriteIds.has(track.id) ? "active" : ""}`}
+                onClick={() => onToggleYtmFavorite(track)}
+                title={
+                  ytmFavoriteIds.has(track.id)
+                    ? "Quitar de Favoritos de YouTube Music"
+                    : "Guardar en Favoritos de YouTube Music"
+                }
+              >
+                <Heart size={15} fill={ytmFavoriteIds.has(track.id) ? "currentColor" : "none"} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => onAddToYtmPlaylist(track)}
+                title="Guardar en una playlist de YouTube Music"
+              >
+                <FolderPlus size={15} />
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
-      {/* Center: Single Unified Transport & Scrubber */}
+      {/* Center: Transport & Scrubber with Hover Time Tooltip */}
       <div className="dock-center">
         <div className="transport-row">
           <button
@@ -258,144 +298,53 @@ const PlayerDockInner: React.FC<Props> = ({
 
         <div className="progress-row">
           <span className="time-code">{formatMs(effectivePos)}</span>
-          <input
-            type="range"
-            className="range-slider"
-            min={0}
-            max={duration}
-            value={effectivePos}
-            style={{
-              background: `linear-gradient(to right, var(--ink-primary) ${pct}%, rgba(255,255,255,0.16) ${pct}%)`,
+          <div
+            className="scrubber-wrap"
+            onMouseMove={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width)));
+              setHoverTime({ pct: ratio * 100, ms: Math.round(ratio * duration) });
             }}
-            onChange={(e) => setDraggingPos(Number(e.target.value))}
-            onMouseUp={(e) => {
-              const v = Number((e.target as HTMLInputElement).value);
-              setDraggingPos(null);
-              onSeek(v);
-            }}
-            onTouchEnd={() => {
-              if (draggingPos !== null) {
-                onSeek(draggingPos);
+            onMouseLeave={() => setHoverTime(null)}
+          >
+            {hoverTime && track && (
+              <div className="scrubber-tooltip" style={{ left: `${hoverTime.pct}%` }}>
+                {formatMs(hoverTime.ms)}
+              </div>
+            )}
+            {loopAPct !== null && <div className="ab-marker" style={{ left: `${loopAPct}%` }} />}
+            {loopBPct !== null && <div className="ab-marker" style={{ left: `${loopBPct}%` }} />}
+            <input
+              type="range"
+              className="range-slider"
+              min={0}
+              max={duration}
+              value={effectivePos}
+              style={{
+                background: `linear-gradient(to right, var(--accent) ${pct}%, rgba(255,255,255,0.16) ${pct}%)`,
+              }}
+              onChange={(e) => setDraggingPos(Number(e.target.value))}
+              onMouseUp={(e) => {
+                const v = Number((e.target as HTMLInputElement).value);
                 setDraggingPos(null);
-              }
-            }}
-          />
+                onSeek(v);
+              }}
+              onTouchEnd={() => {
+                if (draggingPos !== null) {
+                  onSeek(draggingPos);
+                  setDraggingPos(null);
+                }
+              }}
+            />
+          </div>
           <span className="time-code">
             {formatMs(nowPlaying.duration_ms || track?.duration_ms || 0)}
           </span>
         </div>
       </div>
 
-      {/* Right: Speed, Engine Badge, Sleep Timer, Lyrics, Queue, Devices, Wallpaper, Volume, Fullscreen */}
+      {/* Right: Clean Utility Cluster + Contained Volume + Fullscreen */}
       <div className="dock-right">
-        {supportsSpeed && (
-          <div className="sleep-timer-wrap">
-            <button
-              type="button"
-              className={`speed-pill-btn ${Math.abs(playbackRate - 1) > 0.01 ? "active" : ""}`}
-              onClick={() => {
-                setSpeedMenuOpen((o) => !o);
-                setSleepMenuOpen(false);
-              }}
-              title="Velocidad de reproducción"
-            >
-              <Gauge size={11} />
-              <span>{playbackRate}x</span>
-            </button>
-            {speedMenuOpen && (
-              <div className="sleep-timer-popover">
-                <div className="sleep-timer-title">Velocidad</div>
-                {SPEED_OPTIONS.map((rate) => (
-                  <button
-                    key={rate}
-                    type="button"
-                    className={`sleep-timer-item ${Math.abs(playbackRate - rate) < 0.01 ? "active" : ""}`}
-                    onClick={() => {
-                      setPlaybackRate(rate);
-                      audioEngine.setPlaybackRate(rate);
-                      setSpeedMenuOpen(false);
-                    }}
-                  >
-                    {rate}x {rate === 1 ? "(Normal)" : ""}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {deviceShortLabel && (
-          <button
-            type="button"
-            className="dock-engine-badge"
-            onClick={onOpenDevices}
-            title={nowPlaying.device_name || "Dispositivo de salida"}
-          >
-            {soloistStatus?.paired ? <Radio size={11} /> : <Cpu size={11} />}
-            <span>{deviceShortLabel}</span>
-          </button>
-        )}
-
-        <div className="sleep-timer-wrap">
-          <button
-            type="button"
-            className={`icon-btn ${sleepTimerMode !== "off" ? "active" : ""}`}
-            onClick={() => {
-              setSleepMenuOpen((o) => !o);
-              setSpeedMenuOpen(false);
-            }}
-            title="Temporizador de apagado (Sleep Timer)"
-          >
-            <Moon size={15} />
-            {sleepTimerMode === "countdown" && (
-              <span className="sleep-timer-badge">{formatTimer(sleepTimerRemainingSec)}</span>
-            )}
-            {sleepTimerMode === "end_of_track" && (
-              <span className="sleep-timer-badge">Fin</span>
-            )}
-          </button>
-          {sleepMenuOpen && (
-            <div className="sleep-timer-popover">
-              <div className="sleep-timer-title">Temporizador de apagado</div>
-              {[15, 30, 45, 60].map((mins) => (
-                <button
-                  key={mins}
-                  type="button"
-                  className="sleep-timer-item"
-                  onClick={() => {
-                    onSetSleepTimer("countdown", mins);
-                    setSleepMenuOpen(false);
-                  }}
-                >
-                  {mins} minutos
-                </button>
-              ))}
-              <button
-                type="button"
-                className={`sleep-timer-item ${sleepTimerMode === "end_of_track" ? "active" : ""}`}
-                onClick={() => {
-                  onSetSleepTimer("end_of_track");
-                  setSleepMenuOpen(false);
-                }}
-              >
-                Al terminar pista actual
-              </button>
-              {sleepTimerMode !== "off" && (
-                <button
-                  type="button"
-                  className="sleep-timer-item danger"
-                  onClick={() => {
-                    onSetSleepTimer("off");
-                    setSleepMenuOpen(false);
-                  }}
-                >
-                  Cancelar temporizador
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
         <button
           type="button"
           className={`icon-btn ${lyricsActive ? "active" : ""}`}
@@ -404,6 +353,7 @@ const PlayerDockInner: React.FC<Props> = ({
         >
           <Mic2 size={15} />
         </button>
+
         <button
           type="button"
           className={`icon-btn ${queueOpen ? "active" : ""}`}
@@ -412,25 +362,218 @@ const PlayerDockInner: React.FC<Props> = ({
         >
           <ListMusic size={15} />
         </button>
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={onOpenDevices}
-          title="Dispositivos Spotify Connect"
-        >
-          <MonitorSpeaker size={15} />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={onOpenWallpaper}
-          title="Fondo de Wallpaper Engine (W)"
-        >
-          <Wallpaper size={15} />
-        </button>
+
+        <div className="sleep-timer-wrap" ref={toolsRef}>
+          <button
+            type="button"
+            className={`icon-btn ${toolsOpen || hasActiveTool ? "active" : ""}`}
+            onClick={() => setToolsOpen((o) => !o)}
+            title="Herramientas: Salida, Velocidad, Sleep Timer, Loop A-B y Jam"
+          >
+            <SlidersHorizontal size={15} />
+            {hasActiveTool && <span className="dock-tools-dot" />}
+          </button>
+
+          {toolsOpen && (
+            <div className="dock-tools-popover">
+              <div className="dock-tool-section">
+                <div className="dock-tool-label">
+                  <span>Motor & Salida</span>
+                  <span style={{ color: "var(--accent)", fontFamily: "var(--font-mono)" }}>
+                    {deviceShortLabel}
+                  </span>
+                </div>
+                <div className="dock-chip-row">
+                  <button
+                    type="button"
+                    className="dock-chip"
+                    onClick={() => {
+                      setToolsOpen(false);
+                      onOpenDevices();
+                    }}
+                  >
+                    <MonitorSpeaker size={11} style={{ marginRight: 4, verticalAlign: -1 }} />
+                    Dispositivos Spotify
+                  </button>
+                  <button
+                    type="button"
+                    className="dock-chip"
+                    onClick={() => {
+                      setToolsOpen(false);
+                      onOpenWallpaper();
+                    }}
+                  >
+                    <Wallpaper size={11} style={{ marginRight: 4, verticalAlign: -1 }} />
+                    Fondos
+                  </button>
+                  {onOpenJam && (
+                    <button
+                      type="button"
+                      className={`dock-chip ${jamActive ? "active" : ""}`}
+                      onClick={() => {
+                        setToolsOpen(false);
+                        onOpenJam();
+                      }}
+                    >
+                      <Radio size={11} style={{ marginRight: 4, verticalAlign: -1 }} />
+                      {jamActive ? `Jam (${jamParticipantCount})` : "Abrir Jam"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {supportsSpeed && (
+                <div className="dock-tool-section">
+                  <div className="dock-tool-label">
+                    <span>
+                      <Gauge size={11} style={{ marginRight: 4, verticalAlign: -1 }} />
+                      Velocidad
+                    </span>
+                    <span>{playbackRate}x</span>
+                  </div>
+                  <div className="dock-chip-row">
+                    {SPEED_OPTIONS.map((rate) => (
+                      <button
+                        key={rate}
+                        type="button"
+                        className={`dock-chip ${Math.abs(playbackRate - rate) < 0.01 ? "active" : ""}`}
+                        onClick={() => {
+                          setPlaybackRate(rate);
+                          audioEngine.setPlaybackRate(rate);
+                        }}
+                      >
+                        {rate}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {supportsSpeed && (
+                <div className="dock-tool-section">
+                  <div className="dock-tool-label">
+                    <span>Bucle A-B</span>
+                    <span>
+                      {loopSeg.aMs !== null ? formatMs(loopSeg.aMs) : "—"} →{" "}
+                      {loopSeg.bMs !== null ? formatMs(loopSeg.bMs) : "—"}
+                    </span>
+                  </div>
+                  <div className="dock-chip-row">
+                    <button
+                      type="button"
+                      className={`dock-chip ${loopSeg.aMs !== null ? "active" : ""}`}
+                      onClick={() => {
+                        const cur = audioEngine.getProgressMs();
+                        audioEngine.setLoopSegment(cur, loopSeg.bMs);
+                        setLoopSeg({ aMs: cur, bMs: loopSeg.bMs });
+                        onShowToast?.(`Punto A marcado en ${formatMs(cur)}`);
+                      }}
+                    >
+                      Marcar A
+                    </button>
+                    <button
+                      type="button"
+                      className={`dock-chip ${loopSeg.bMs !== null ? "active" : ""}`}
+                      onClick={() => {
+                        const cur = audioEngine.getProgressMs();
+                        const a = loopSeg.aMs ?? 0;
+                        if (cur <= a) {
+                          onShowToast?.("El punto B debe ir después de A");
+                          return;
+                        }
+                        audioEngine.setLoopSegment(a, cur);
+                        setLoopSeg({ aMs: a, bMs: cur });
+                        onShowToast?.(`Bucle A-B activo (${formatMs(a)}–${formatMs(cur)})`);
+                      }}
+                    >
+                      Marcar B
+                    </button>
+                    {(loopSeg.aMs !== null || loopSeg.bMs !== null) && (
+                      <button
+                        type="button"
+                        className="dock-chip danger"
+                        onClick={() => {
+                          audioEngine.clearLoopSegment();
+                          setLoopSeg({ aMs: null, bMs: null });
+                        }}
+                      >
+                        Limpiar
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="dock-tool-section">
+                <div className="dock-tool-label">
+                  <span>
+                    <Moon size={11} style={{ marginRight: 4, verticalAlign: -1 }} />
+                    Sleep Timer
+                  </span>
+                  <span>
+                    {sleepTimerMode === "countdown"
+                      ? formatTimer(sleepTimerRemainingSec)
+                      : sleepTimerMode === "end_of_track"
+                        ? "Fin de pista"
+                        : "Apagado"}
+                  </span>
+                </div>
+                <div className="dock-chip-row">
+                  {[15, 30, 45, 60].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      className="dock-chip"
+                      onClick={() => {
+                        onSetSleepTimer("countdown", mins);
+                        setToolsOpen(false);
+                      }}
+                    >
+                      {mins}m
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={`dock-chip ${sleepTimerMode === "end_of_track" ? "active" : ""}`}
+                    onClick={() => {
+                      onSetSleepTimer("end_of_track");
+                      setToolsOpen(false);
+                    }}
+                  >
+                    Fin pista
+                  </button>
+                  {sleepTimerMode !== "off" && (
+                    <button
+                      type="button"
+                      className="dock-chip danger"
+                      onClick={() => {
+                        onSetSleepTimer("off");
+                        setToolsOpen(false);
+                      }}
+                    >
+                      Cancelar
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="dock-tool-section" style={{ borderTop: "1px solid rgba(255,255,255,0.08)", paddingTop: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--ink-muted)" }}>
+                  {soloistStatus?.paired ? <Radio size={11} /> : <Cpu size={11} />}
+                  <span>{nowPlaying.device_name || deviceShortLabel}</span>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className="volume-box">
-          <button type="button" className="icon-btn" onClick={toggleMute} title="Silenciar">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={toggleMute}
+            title={`Volumen: ${muted ? 0 : nowPlaying.volume_percent}%`}
+          >
             {muted || nowPlaying.volume_percent === 0 ? (
               <VolumeX size={15} />
             ) : (
@@ -443,6 +586,7 @@ const PlayerDockInner: React.FC<Props> = ({
             min={0}
             max={100}
             value={muted ? 0 : nowPlaying.volume_percent}
+            title={`Volumen: ${muted ? 0 : nowPlaying.volume_percent}%`}
             style={{
               background: `linear-gradient(to right, var(--ink-primary) ${muted ? 0 : nowPlaying.volume_percent}%, rgba(255,255,255,0.16) ${muted ? 0 : nowPlaying.volume_percent}%)`,
             }}

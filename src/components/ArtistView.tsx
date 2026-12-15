@@ -13,6 +13,7 @@ interface Props {
   onAddToYtmPlaylist?: (track: TrackInfo) => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
   onStartRadio: (track: TrackInfo) => void;
+  onTrackContextMenu?: (track: TrackInfo, e: React.MouseEvent) => void;
 }
 
 export const ArtistView: React.FC<Props> = ({
@@ -25,6 +26,7 @@ export const ArtistView: React.FC<Props> = ({
   onAddToYtmPlaylist,
   onOpenAlbum,
   onStartRadio,
+  onTrackContextMenu,
 }) => {
   const [page, setPage] = useState<ArtistPage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -153,6 +155,12 @@ export const ArtistView: React.FC<Props> = ({
                     onDoubleClick={() =>
                       onPlayTrack(tr, undefined, page.top_tracks.slice(idx + 1))
                     }
+                    onContextMenu={(e) => {
+                      if (onTrackContextMenu) {
+                        e.preventDefault();
+                        onTrackContextMenu(tr, e);
+                      }
+                    }}
                   >
                     <div className="track-idx">{idx + 1}</div>
                     <div className="track-art">

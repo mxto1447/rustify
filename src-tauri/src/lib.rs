@@ -3,12 +3,14 @@ mod autostart;
 mod config;
 mod discord_rpc;
 mod eq_profiles;
+mod lan_jam;
 mod live_capture;
 mod local_music;
 mod lyrics;
 mod media_server;
 mod models;
 pub mod perf;
+mod playlist_io;
 mod scrobble;
 mod smtc;
 mod soloist;
@@ -20,13 +22,14 @@ mod ytm_playlists;
 
 use audio_player::NativeAudioPlayer;
 use discord_rpc::DiscordRpcManager;
+use lan_jam::{LanJamManager, RemoteJoinResponse};
 use media_server::MediaServerState;
 use models::{
     AlbumPage, AlbumSummary, AppSettings, ArtistPage, BootstrapInfo, ConnectDevice, EqProfile,
-    HistoryEntry, LyricsResponse, NowPlayingState, PlaylistSummary, QueueState,
-    RecentPlaylistEntry, ScrobbleStatus, SearchResults, SoloistStatus, TrackInfo,
-    UnifiedLoginResult, UpdateStatusInfo, WallpaperEngineStatus, WallpaperItem, YtmHomeSection,
-    YtmPlaylist, YtmSearchResults,
+    HistoryEntry, JamPermissions, JamStateSnapshot, LyricsResponse, M3uEntry, NowPlayingState,
+    PlaylistSummary, QueueState, RecentPlaylistEntry, ScrobbleStatus, SearchResults,
+    SoloistStatus, TrackInfo, UnifiedLoginResult, UpdateStatusInfo, WallpaperEngineStatus,
+    WallpaperItem, YtmHomeSection, YtmPlaylist, YtmSearchResults,
 };
 use scrobble::ScrobbleManager;
 use soloist::SoloistManager;
@@ -48,6 +51,7 @@ pub struct AppState {
     pub soloist: Arc<SoloistManager>,
     pub discord_rpc: Arc<DiscordRpcManager>,
     pub scrobble: Arc<ScrobbleManager>,
+    pub lan_jam: Arc<LanJamManager>,
 }
 
 #[tauri::command]
@@ -1163,6 +1167,131 @@ fn set_autostart_enabled(state: State<'_, AppState>, enabled: bool) -> Result<()
     Ok(())
 }
 
+#[tauri::command]
+fn parse_m3u_file(path: String) -> Result<Vec<M3uEntry>, String> {
+    playlist_io::parse_m3u_file(&path)
+}
+
+#[tauri::command]
+fn export_playlist_m3u(
+    path: String,
+    playlist_name: String,
+    tracks: Vec<TrackInfo>,
+) -> Result<usize, String> {
+    playlist_io::export_playlist_m3u(&path, &playlist_name, &tracks)
+}
+
+#[tauri::command]
+async fn jam_start_host(
+    state: State<'_, AppState>,
+    host_name: String,
+    permissions: Option<JamPermissions>,
+) -> Result<JamStateSnapshot, String> {
+    state.lan_jam.start_host(host_name, permissions).await
+}
+
+#[tauri::command]
+fn jam_stop_host(state: State<'_, AppState>) -> JamStateSnapshot {
+    state.lan_jam.stop_host()
+}
+
+#[tauri::command]
+fn jam_get_status(state: State<'_, AppState>) -> JamStateSnapshot {
+    state.lan_jam.status()
+}
+
+#[tauri::command]
+fn jam_update_permissions(
+    state: State<'_, AppState>,
+    permissions: JamPermissions,
+) -> JamStateSnapshot {
+    state.lan_jam.update_permissions(permissions)
+}
+
+#[tauri::command]
+fn jam_sync_state(
+    state: State<'_, AppState>,
+    now_playing: NowPlayingState,
+    queue: Vec<TrackInfo>,
+    current_lyric: Option<String>,
+) {
+    state
+        .lan_jam
+        .sync_state(now_playing, queue, current_lyric);
+}
+
+#[tauri::command]
+fn jam_kick_guest(state: State<'_, AppState>, guest_id: String) -> JamStateSnapshot {
+    state.lan_jam.kick_guest(&guest_id)
+}
+
+#[tauri::command]
+fn jam_host_react(
+    state: State<'_, AppState>,
+    emoji: String,
+    sender: String,
+) -> JamStateSnapshot {
+    state.lan_jam.host_react(emoji, sender)
+}
+
+#[tauri::command]
+async fn jam_join_remote(
+    host_url: String,
+    room_code: String,
+    nickname: String,
+) -> Result<RemoteJoinResponse, String> {
+    lan_jam::jam_join_remote(&host_url, &room_code, &nickname).await
+}
+
+#[tauri::command]
+async fn jam_poll_remote(
+    host_url: String,
+    room_code: String,
+    guest_id: String,
+) -> Result<JamStateSnapshot, String> {
+    lan_jam::jam_poll_remote(&host_url, &room_code, &guest_id).await
+}
+
+#[tauri::command]
+async fn jam_remote_control(
+    host_url: String,
+    room_code: String,
+    guest_id: String,
+    action: String,
+    value: Option<f64>,
+) -> Result<(), String> {
+    lan_jam::jam_remote_control(&host_url, &room_code, &guest_id, &action, value).await
+}
+
+#[tauri::command]
+async fn jam_remote_queue_add(
+    host_url: String,
+    room_code: String,
+    guest_id: String,
+    track: TrackInfo,
+) -> Result<(), String> {
+    lan_jam::jam_remote_queue_add(&host_url, &room_code, &guest_id, track).await
+}
+
+#[tauri::command]
+async fn jam_remote_vote_skip(
+    host_url: String,
+    room_code: String,
+    guest_id: String,
+) -> Result<bool, String> {
+    lan_jam::jam_remote_vote_skip(&host_url, &room_code, &guest_id).await
+}
+
+#[tauri::command]
+async fn jam_remote_react(
+    host_url: String,
+    room_code: String,
+    guest_id: String,
+    emoji: String,
+) -> Result<(), String> {
+    lan_jam::jam_remote_react(&host_url, &room_code, &guest_id, &emoji).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     updater::cleanup_old_update_files();
@@ -1181,6 +1310,7 @@ pub fn run() {
         soloist: SoloistManager::new(),
         discord_rpc: Arc::new(DiscordRpcManager::new()),
         scrobble: Arc::new(ScrobbleManager::new()),
+        lan_jam: Arc::new(LanJamManager::new()),
     };
 
     tauri::Builder::default()
@@ -1326,6 +1456,7 @@ pub fn run() {
                 let st = bridge_handle.state::<AppState>();
                 st.soloist.set_app_handle(bridge_handle.clone()).await;
                 st.native_player.set_app_handle(bridge_handle.clone()).await;
+                st.lan_jam.set_app_handle(bridge_handle.clone());
             });
 
             tauri::async_runtime::spawn(async move {
@@ -1479,6 +1610,21 @@ pub fn run() {
             delete_eq_profile,
             get_autostart_enabled,
             set_autostart_enabled,
+            parse_m3u_file,
+            export_playlist_m3u,
+            jam_start_host,
+            jam_stop_host,
+            jam_get_status,
+            jam_update_permissions,
+            jam_sync_state,
+            jam_kick_guest,
+            jam_host_react,
+            jam_join_remote,
+            jam_poll_remote,
+            jam_remote_control,
+            jam_remote_queue_add,
+            jam_remote_vote_skip,
+            jam_remote_react,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rustify");
