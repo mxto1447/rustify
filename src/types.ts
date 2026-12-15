@@ -93,12 +93,64 @@ export interface AppSettings {
   maloja_api_key: string;
   minimize_to_tray: boolean;
   ytm_auto_radio: boolean;
+  smart_spotify_bridge: boolean;
   crossfade_secs: number;
   normalize_volume: boolean;
   bass_boost_db: number;
   stereo_pan: number;
   lyrics_offset_ms: number;
   lyrics_font_scale: number;
+  subsonic_url?: string;
+  subsonic_user?: string;
+  subsonic_password?: string;
+  jellyfin_url?: string;
+  jellyfin_api_key?: string;
+  jellyfin_user_id?: string;
+  librefm_username?: string;
+  librefm_session_key?: string;
+  lyrics_translate_lang?: string;
+  ollama_url?: string;
+  ollama_model?: string;
+  obs_export_enabled?: boolean;
+  webhook_url?: string;
+  custom_css?: string;
+  font_family?: string;
+  ui_language?: string;
+  parametric_eq_enabled?: boolean;
+  parametric_bands?: ParametricBand[];
+}
+
+export interface ParametricBand {
+  id: string;
+  frequency: number;
+  gain: number;
+  q: number;
+  filter_type: "peaking" | "lowshelf" | "highshelf" | "lowpass" | "highpass";
+  enabled: boolean;
+}
+
+export interface RadioStation {
+  id: string;
+  name: string;
+  stream_url: string;
+  favicon: string | null;
+  country: string;
+  tags: string;
+  codec: string;
+  bitrate: number;
+  votes: number;
+}
+
+export interface PluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  kind: "theme_css" | "webhook" | "obs_overlay" | "radio_pack" | string;
+  enabled: boolean;
+  custom_css?: string | null;
+  webhook_url?: string | null;
 }
 
 export interface RgbColor {
@@ -388,9 +440,11 @@ export type NavTab =
   | "now"
   | "search"
   | "youtube"
+  | "providers"
   | "library"
   | "jam"
   | "history"
+  | "plugins"
   | "artist"
   | "album"
   | "lyrics"

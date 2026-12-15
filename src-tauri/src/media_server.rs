@@ -18,12 +18,22 @@ use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
+#[derive(Clone, Default)]
+pub struct ProviderCreds {
+    pub subsonic_url: String,
+    pub subsonic_user: String,
+    pub subsonic_password: String,
+    pub jellyfin_url: String,
+    pub jellyfin_api_key: String,
+}
+
 #[derive(Clone)]
 pub struct MediaServerState {
     pub auth_token: Arc<String>,
     pub wallpaper_folders: Arc<RwLock<HashMap<String, PathBuf>>>,
     pub allowed_roots: Arc<RwLock<Vec<PathBuf>>>,
     pub allowed_files: Arc<RwLock<Vec<PathBuf>>>,
+    pub provider_creds: Arc<RwLock<ProviderCreds>>,
 }
 
 impl Default for MediaServerState {
@@ -35,6 +45,7 @@ impl Default for MediaServerState {
             wallpaper_folders: Arc::new(RwLock::new(HashMap::new())),
             allowed_roots: Arc::new(RwLock::new(Vec::new())),
             allowed_files: Arc::new(RwLock::new(Vec::new())),
+            provider_creds: Arc::new(RwLock::new(ProviderCreds::default())),
         }
     }
 }
@@ -92,6 +103,13 @@ impl MediaServerState {
         if let Ok(mut guard) = self.allowed_files.write() {
             *guard = files;
         }
+        if let Ok(mut guard) = self.provider_creds.write() {
+            guard.subsonic_url = settings.subsonic_url.clone();
+            guard.subsonic_user = settings.subsonic_user.clone();
+            guard.subsonic_password = settings.subsonic_password.clone();
+            guard.jellyfin_url = settings.jellyfin_url.clone();
+            guard.jellyfin_api_key = settings.jellyfin_api_key.clone();
+        }
     }
 
     pub fn is_authorized(&self, query_token: Option<&str>, headers: &HeaderMap) -> bool {
@@ -148,6 +166,12 @@ struct TokenQuery {
     token: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct RadioStreamQuery {
+    url: String,
+    token: Option<String>,
+}
+
 const STREAM_CHUNK_SIZE: usize = 32 * 1024; // 32 KB streaming chunks -> near-zero RAM footprint
 
 fn is_allowed_origin(origin: &HeaderValue) -> bool {
@@ -177,6 +201,9 @@ pub async fn start_media_server(state: MediaServerState) -> Result<u16, String> 
         .route("/web-wallpaper/{id}/{*rel}", get(serve_web_wallpaper_file))
         .route("/live-wallpaper/frame", get(serve_live_frame))
         .route("/ytm-stream/{video_id}", get(serve_ytm_stream))
+        .route("/provider-stream/subsonic/{song_id}", get(serve_subsonic_stream))
+        .route("/provider-stream/jellyfin/{item_id}", get(serve_jellyfin_stream))
+        .route("/provider-stream/radio", get(serve_radio_stream))
         .layer(cors)
         .with_state(state);
 
@@ -262,27 +289,35 @@ async fn serve_local_file(
     stream_file_with_range(&path, &headers).await
 }
 
-fn compute_upstream_range(client_range: Option<&str>, content_length: Option<u64>) -> Option<String> {
-    const WINDOW_BYTES: u64 = 1024 * 1024;
-    if let Some(raw) = client_range {
-        if let Some(spec) = raw.strip_prefix("bytes=") {
-            let parts: Vec<&str> = spec.split('-').collect();
-            if parts.len() == 2 {
-                if let Ok(start) = parts[0].trim().parse::<u64>() {
-                    if !parts[1].trim().is_empty() {
-                        return Some(raw.to_string());
-                    }
-                    if let Some(total) = content_length.filter(|&t| t > start) {
-                        let end = (start + WINDOW_BYTES - 1).min(total - 1);
-                        return Some(format!("bytes={}-{}", start, end));
-                    }
-                    return Some(raw.to_string());
-                }
-            }
-        }
-        return Some(raw.to_string());
+fn parse_byte_range(raw: &str, total: u64) -> Option<(u64, u64)> {
+    let spec = raw.trim().strip_prefix("bytes=")?;
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+    if total == 0 {
+        return None;
     }
-    None
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        return Some((start, total - 1));
+    }
+    let start: u64 = start_s.parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        total - 1
+    } else {
+        end_s.parse::<u64>().ok()?.min(total - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
 }
 
 async fn serve_ytm_stream(
@@ -300,63 +335,307 @@ async fn serve_ytm_stream(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
-    for attempt in 0..2 {
-        let Ok(resolved) = crate::youtube_music::resolve_audio_stream(&video_id).await else {
-            return StatusCode::BAD_GATEWAY.into_response();
-        };
+    let spool = crate::youtube_music::get_or_start_spool(&video_id);
 
-        let mut req = crate::youtube_music::ytm_stream_client()
-            .get(&resolved.url)
-            .header("User-Agent", &resolved.user_agent)
-            .header("Accept-Encoding", "identity")
-            .header("Origin", "https://www.youtube.com")
-            .header("Referer", "https://www.youtube.com/");
+    // Wait until initial metadata & first bytes arrive (0ms if prefetched/cached!)
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let notified = spool.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
 
-        if let Some(range) = compute_upstream_range(client_range.as_deref(), resolved.content_length) {
-            req = req.header(header::RANGE, range);
+        let ready = spool
+            .state
+            .lock()
+            .map(|s| s.ready || s.done || s.error.is_some())
+            .unwrap_or(true);
+        if ready {
+            break;
         }
-
-        let Ok(upstream) = req.send().await else {
-            if attempt == 0 {
-                crate::youtube_music::invalidate_stream_cache(&video_id).await;
-                continue;
-            }
-            return StatusCode::BAD_GATEWAY.into_response();
-        };
-
-        let code = upstream.status().as_u16();
-        if (code == 403 || code == 410) && attempt == 0 {
-            crate::youtube_music::invalidate_stream_cache(&video_id).await;
-            continue;
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return StatusCode::GATEWAY_TIMEOUT.into_response();
         }
-
-        let status = StatusCode::from_u16(code).unwrap_or(StatusCode::OK);
-        let mut builder = Response::builder()
-            .status(status)
-            .header(header::CONTENT_TYPE, &resolved.mime_type)
-            .header(header::ACCEPT_RANGES, "bytes")
-            .header(header::CACHE_CONTROL, "no-store");
-
-        if let Some(len) = upstream.headers().get(header::CONTENT_LENGTH) {
-            builder = builder.header(header::CONTENT_LENGTH, len);
-        }
-        if let Some(cr) = upstream.headers().get(header::CONTENT_RANGE) {
-            builder = builder.header(header::CONTENT_RANGE, cr);
-        }
-
-        let stream = futures_util::stream::unfold(upstream, |mut resp| async move {
-            match resp.chunk().await {
-                Ok(Some(chunk)) => Some((Ok::<_, std::io::Error>(chunk), resp)),
-                _ => None,
-            }
-        });
-
-        return builder
-            .body(Body::from_stream(stream))
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        let _ = tokio::time::timeout(deadline - now, notified).await;
     }
 
-    StatusCode::BAD_GATEWAY.into_response()
+    let (mime_type, codec_label, total_len, buffered_len, done, err, resolved) = {
+        let Ok(st) = spool.state.lock() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        (
+            st.mime_type.clone(),
+            st.codec_label.clone(),
+            st.total_len,
+            st.data.len() as u64,
+            st.done,
+            st.error.clone(),
+            st.resolved.clone(),
+        )
+    };
+
+    if buffered_len == 0 && err.is_some() {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+
+    // Determine exact byte range requested
+    let (status, start, end_opt, content_len_opt, content_range_opt) = match (&client_range, total_len) {
+        (Some(raw), Some(total)) => match parse_byte_range(raw, total) {
+            Some((s, e)) => (
+                StatusCode::PARTIAL_CONTENT,
+                s,
+                Some(e),
+                Some(e - s + 1),
+                Some(format!("bytes {}-{}/{}", s, e, total)),
+            ),
+            None => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{}", total))
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
+            }
+        },
+        (None, Some(total)) => (
+            StatusCode::OK,
+            0,
+            Some(total.saturating_sub(1)),
+            Some(total),
+            None,
+        ),
+        _ => (StatusCode::OK, 0, None, None, None),
+    };
+
+    // Fast Path B: If player requests a range far ahead of current spool head (e.g. MP4 moov atom or scrub),
+    // proxy that exact range directly so seeking & metadata parsing have ZERO stall!
+    if !done && start > buffered_len + 512 * 1024 {
+        if let Some(res) = resolved {
+            let upstream_range = match end_opt {
+                Some(e) => {
+                    let cap_end = (start + 2 * 1024 * 1024 - 1).min(e);
+                    format!("bytes={}-{}", start, cap_end)
+                }
+                None => format!("bytes={}-", start),
+            };
+            if let Ok(upstream) = crate::youtube_music::ytm_stream_client()
+                .get(&res.url)
+                .header("User-Agent", &res.user_agent)
+                .header("Accept-Encoding", "identity")
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/")
+                .header(header::RANGE, upstream_range)
+                .send()
+                .await
+            {
+                let code = upstream.status().as_u16();
+                if code == 206 || code == 200 {
+                    let mut builder = Response::builder()
+                        .status(StatusCode::from_u16(code).unwrap_or(StatusCode::PARTIAL_CONTENT))
+                        .header(header::CONTENT_TYPE, &mime_type)
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .header(header::CACHE_CONTROL, "no-store")
+                        .header("X-Rustify-Codec", &codec_label);
+                    if let Some(len) = upstream.headers().get(header::CONTENT_LENGTH) {
+                        builder = builder.header(header::CONTENT_LENGTH, len);
+                    }
+                    if let Some(cr) = upstream.headers().get(header::CONTENT_RANGE) {
+                        builder = builder.header(header::CONTENT_RANGE, cr);
+                    }
+                    let stream = futures_util::stream::unfold(upstream, |mut resp| async move {
+                        match resp.chunk().await {
+                            Ok(Some(chunk)) => Some((Ok::<_, std::io::Error>(chunk), resp)),
+                            _ => None,
+                        }
+                    });
+                    return builder
+                        .body(Body::from_stream(stream))
+                        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                }
+            }
+        }
+    }
+
+    // Fast Path A: Stream directly out of the Sonora-style progressive RAM spooler!
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, &mime_type)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-Rustify-Codec", &codec_label);
+
+    if let Some(cl) = content_len_opt {
+        builder = builder.header(header::CONTENT_LENGTH, cl.to_string());
+    }
+    if let Some(cr) = content_range_opt {
+        builder = builder.header(header::CONTENT_RANGE, cr);
+    }
+
+    let stream = futures_util::stream::unfold(
+        (spool, start as usize, end_opt.map(|e| (e + 1) as usize)),
+        |(spool, mut cursor, limit_opt)| async move {
+            const SLICE_SIZE: usize = 64 * 1024;
+            loop {
+                if let Some(limit) = limit_opt {
+                    if cursor >= limit {
+                        return None;
+                    }
+                }
+
+                let next_chunk = {
+                    let notified = spool.notify.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+
+                    let maybe_bytes = {
+                        let Ok(st) = spool.state.lock() else {
+                            return None;
+                        };
+                        let available = st.data.len();
+                        if cursor < available {
+                            let upper = match limit_opt {
+                                Some(limit) => available.min(limit),
+                                None => available,
+                            };
+                            let take_end = upper.min(cursor + SLICE_SIZE);
+                            Some(Some(axum::body::Bytes::copy_from_slice(
+                                &st.data[cursor..take_end],
+                            )))
+                        } else if st.done || st.error.is_some() {
+                            Some(None)
+                        } else {
+                            None
+                        }
+                    };
+
+                    match maybe_bytes {
+                        Some(Some(bytes)) => Some(bytes),
+                        Some(None) => return None,
+                        None => {
+                            // Wait for next downloaded chunk from background spooler
+                            if tokio::time::timeout(std::time::Duration::from_secs(12), notified)
+                                .await
+                                .is_err()
+                            {
+                                return None;
+                            }
+                            None
+                        }
+                    }
+                };
+
+                if let Some(bytes) = next_chunk {
+                    cursor += bytes.len();
+                    return Some((Ok::<_, std::io::Error>(bytes), (spool, cursor, limit_opt)));
+                }
+            }
+        },
+    );
+
+    builder
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn proxy_audio_stream(upstream_url: &str, headers: &HeaderMap, extra_header: Option<(&str, &str)>) -> Response {
+    let mut req = crate::youtube_music::ytm_stream_client().get(upstream_url);
+    if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        req = req.header(header::RANGE, range);
+    }
+    if let Some((k, v)) = extra_header {
+        req = req.header(k, v);
+    }
+    let Ok(upstream) = req.send().await else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::OK);
+    let content_type = upstream
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("audio/mpeg")
+        .to_string();
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "no-store");
+    if let Some(len) = upstream.headers().get(header::CONTENT_LENGTH) {
+        builder = builder.header(header::CONTENT_LENGTH, len);
+    }
+    if let Some(cr) = upstream.headers().get(header::CONTENT_RANGE) {
+        builder = builder.header(header::CONTENT_RANGE, cr);
+    }
+    let stream = futures_util::stream::unfold(upstream, |mut resp| async move {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => Some((Ok::<_, std::io::Error>(chunk), resp)),
+            _ => None,
+        }
+    });
+    builder
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn serve_subsonic_stream(
+    State(state): State<MediaServerState>,
+    AxumPath(song_id): AxumPath<String>,
+    Query(q): Query<TokenQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_authorized(q.token.as_deref(), &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let creds = match state.provider_creds.read() {
+        Ok(g) => g.clone(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let Ok(url) = crate::providers::subsonic_stream_url(
+        &creds.subsonic_url,
+        &creds.subsonic_user,
+        &creds.subsonic_password,
+        &song_id,
+    ) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    proxy_audio_stream(&url, &headers, None).await
+}
+
+async fn serve_jellyfin_stream(
+    State(state): State<MediaServerState>,
+    AxumPath(item_id): AxumPath<String>,
+    Query(q): Query<TokenQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_authorized(q.token.as_deref(), &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let creds = match state.provider_creds.read() {
+        Ok(g) => g.clone(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let Ok(url) = crate::providers::jellyfin_stream_url(
+        &creds.jellyfin_url,
+        &creds.jellyfin_api_key,
+        &item_id,
+    ) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    proxy_audio_stream(&url, &headers, Some(("X-Emby-Token", creds.jellyfin_api_key.as_str()))).await
+}
+
+async fn serve_radio_stream(
+    State(state): State<MediaServerState>,
+    Query(q): Query<RadioStreamQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.is_authorized(q.token.as_deref(), &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let clean = q.url.trim();
+    if !clean.starts_with("http://") && !clean.starts_with("https://") {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    proxy_audio_stream(clean, &headers, None).await
 }
 
 async fn serve_web_wallpaper_file(
@@ -487,20 +766,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compute_upstream_range_respects_missing_and_open_ranges() {
-        assert_eq!(compute_upstream_range(None, Some(2_500_000)), None);
-        assert_eq!(
-            compute_upstream_range(Some("bytes=0-"), Some(2_500_000)),
-            Some("bytes=0-1048575".to_string())
-        );
-        assert_eq!(
-            compute_upstream_range(Some("bytes=2000000-"), Some(2_500_000)),
-            Some("bytes=2000000-2499999".to_string())
-        );
-        assert_eq!(
-            compute_upstream_range(Some("bytes=0-65535"), Some(2_500_000)),
-            Some("bytes=0-65535".to_string())
-        );
+    fn parse_byte_range_handles_open_closed_suffix_and_bounds() {
+        assert_eq!(parse_byte_range("bytes=0-", 2_500_000), Some((0, 2_499_999)));
+        assert_eq!(parse_byte_range("bytes=2000000-", 2_500_000), Some((2_000_000, 2_499_999)));
+        assert_eq!(parse_byte_range("bytes=0-65535", 2_500_000), Some((0, 65_535)));
+        assert_eq!(parse_byte_range("bytes=-1000", 2_500_000), Some((2_499_000, 2_499_999)));
+        assert_eq!(parse_byte_range("bytes=3000000-", 2_500_000), None);
     }
 
     #[test]

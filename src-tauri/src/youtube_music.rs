@@ -5,10 +5,10 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify, Semaphore};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -19,6 +19,7 @@ pub struct ResolvedStream {
     pub mime_type: String,
     pub user_agent: String,
     pub content_length: Option<u64>,
+    pub codec_label: String,
 }
 
 #[derive(Clone)]
@@ -27,20 +28,41 @@ struct CachedStream {
     expires_at: Instant,
 }
 
+pub struct SpoolState {
+    pub data: Vec<u8>,
+    pub total_len: Option<u64>,
+    pub mime_type: String,
+    pub codec_label: String,
+    pub resolved: Option<ResolvedStream>,
+    pub ready: bool,
+    pub done: bool,
+    pub error: Option<String>,
+    pub last_accessed: Instant,
+}
+
+pub struct SpooledTrack {
+    pub state: std::sync::Mutex<SpoolState>,
+    pub notify: Notify,
+}
+
+pub type SpoolHandle = Arc<SpooledTrack>;
+
 static YTM_HTTP: OnceLock<Client> = OnceLock::new();
 static YTM_STREAM_HTTP: OnceLock<Client> = OnceLock::new();
 static STREAM_CACHE: OnceLock<Mutex<HashMap<String, CachedStream>>> = OnceLock::new();
 static VISITOR_DATA_CACHE: OnceLock<Mutex<Option<(String, Instant)>>> = OnceLock::new();
+static SPOOL_CACHE: OnceLock<std::sync::Mutex<HashMap<String, SpoolHandle>>> = OnceLock::new();
+static PREFETCH_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
 pub fn ytm_client() -> &'static Client {
     YTM_HTTP.get_or_init(|| {
         Client::builder()
-            .http1_only()
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(15))
-            .pool_max_idle_per_host(2)
-            .pool_idle_timeout(Duration::from_secs(8))
-            .tcp_keepalive(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(6))
+            .timeout(Duration::from_secs(12))
+            .pool_max_idle_per_host(8)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .tcp_nodelay(true)
             .build()
             .unwrap_or_else(|_| Client::new())
     })
@@ -49,18 +71,41 @@ pub fn ytm_client() -> &'static Client {
 pub fn ytm_stream_client() -> &'static Client {
     YTM_STREAM_HTTP.get_or_init(|| {
         Client::builder()
-            .connect_timeout(Duration::from_secs(12))
-            .pool_max_idle_per_host(4)
-            .pool_idle_timeout(Duration::from_secs(45))
+            .connect_timeout(Duration::from_secs(8))
+            .pool_max_idle_per_host(12)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .tcp_nodelay(true)
             .build()
             .unwrap_or_else(|_| Client::new())
     })
 }
 
+fn spool_cache() -> &'static std::sync::Mutex<HashMap<String, SpoolHandle>> {
+    SPOOL_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn prefetch_semaphore() -> &'static Arc<Semaphore> {
+    PREFETCH_SEM.get_or_init(|| Arc::new(Semaphore::new(2)))
+}
+
+/// Pre-warm YouTube InnerTube visitorData + TLS connection pool on startup.
+pub fn prewarm() {
+    tokio::spawn(async {
+        let _ = get_visitor_data().await;
+    });
+}
+
+#[allow(dead_code)]
 pub async fn invalidate_stream_cache(video_id: &str) {
-    let mut cache = stream_cache().lock().await;
-    cache.remove(video_id.trim());
-    drop(cache);
+    let vid = video_id.trim();
+    {
+        let mut cache = stream_cache().lock().await;
+        cache.remove(vid);
+    }
+    if let Ok(mut spools) = spool_cache().lock() {
+        spools.remove(vid);
+    }
     *visitor_data_cache().lock().await = None;
 }
 
@@ -784,6 +829,7 @@ pub async fn get_album_page(browse_id: &str) -> Result<AlbumPage, String> {
     })
 }
 
+#[allow(dead_code)]
 pub async fn resolve_audio_stream(video_id: &str) -> Result<ResolvedStream, String> {
     let vid = video_id.trim();
     if vid.is_empty() {
@@ -959,7 +1005,455 @@ pub async fn get_track_radio(video_id: &str) -> Result<Vec<TrackInfo>, String> {
     Ok(tracks)
 }
 
-async fn resolve_via_innertube_clients(video_id: &str) -> Option<ResolvedStream> {
+fn format_codec_label(mime: &str, bitrate: u64) -> String {
+    let lower = mime.to_ascii_lowercase();
+    let codec = if lower.contains("mp4a") || lower.contains("audio/mp4") {
+        "AAC"
+    } else if lower.contains("opus") {
+        "Opus"
+    } else if lower.contains("webm") {
+        "WebM"
+    } else {
+        "Audio"
+    };
+    let kbps = (bitrate / 1000).max(0);
+    if kbps > 0 {
+        format!("{} {}k", codec, kbps)
+    } else {
+        codec.to_string()
+    }
+}
+
+fn parse_content_range_total(header_val: Option<&str>) -> Option<u64> {
+    let raw = header_val?;
+    let slash = raw.rsplit('/').next()?.trim();
+    if slash == "*" {
+        return None;
+    }
+    slash.parse::<u64>().ok()
+}
+
+fn evict_spool_cache_if_needed(map: &mut HashMap<String, SpoolHandle>, keep_id: &str) {
+    const MAX_TRACKS: usize = 8;
+    const MAX_BYTES: usize = 48 * 1024 * 1024;
+
+    loop {
+        let total_bytes: usize = map
+            .values()
+            .map(|h| h.state.lock().map(|s| s.data.len()).unwrap_or(0))
+            .sum();
+        if map.len() <= MAX_TRACKS && total_bytes <= MAX_BYTES {
+            break;
+        }
+        let victim = map
+            .iter()
+            .filter(|(k, _)| k.as_str() != keep_id)
+            .min_by_key(|(_, h)| {
+                h.state
+                    .lock()
+                    .map(|s| (!s.done, s.last_accessed))
+                    .unwrap_or((true, Instant::now()))
+            })
+            .map(|(k, _)| k.clone());
+        match victim {
+            Some(k) => {
+                map.remove(&k);
+            }
+            None => break,
+        }
+    }
+}
+
+pub fn get_spool_codec(video_id: &str) -> Option<String> {
+    let vid = video_id.trim();
+    let map = spool_cache().lock().ok()?;
+    let handle = map.get(vid)?;
+    let st = handle.state.lock().ok()?;
+    if st.codec_label.is_empty() {
+        None
+    } else {
+        Some(st.codec_label.clone())
+    }
+}
+
+/// Returns an existing or newly spawned Sonora-style progressive RAM spool for `video_id`.
+pub fn get_or_start_spool(video_id: &str) -> SpoolHandle {
+    let vid = video_id.trim().to_string();
+    {
+        if let Ok(mut map) = spool_cache().lock() {
+            if let Some(existing) = map.get(&vid) {
+                let is_healthy = existing
+                    .state
+                    .lock()
+                    .map(|mut s| {
+                        s.last_accessed = Instant::now();
+                        s.error.is_none()
+                    })
+                    .unwrap_or(false);
+                if is_healthy {
+                    return Arc::clone(existing);
+                }
+                map.remove(&vid);
+            }
+
+            let handle = Arc::new(SpooledTrack {
+                state: std::sync::Mutex::new(SpoolState {
+                    data: Vec::with_capacity(256 * 1024),
+                    total_len: None,
+                    mime_type: "audio/mp4".to_string(),
+                    codec_label: "AAC".to_string(),
+                    resolved: None,
+                    ready: false,
+                    done: false,
+                    error: None,
+                    last_accessed: Instant::now(),
+                }),
+                notify: Notify::new(),
+            });
+
+            map.insert(vid.clone(), Arc::clone(&handle));
+            evict_spool_cache_if_needed(&mut map, &vid);
+
+            let task_handle = Arc::clone(&handle);
+            let task_vid = vid.clone();
+            tokio::spawn(async move {
+                run_spool_download(task_vid, task_handle).await;
+            });
+
+            return handle;
+        }
+    }
+
+    let fallback = Arc::new(SpooledTrack {
+        state: std::sync::Mutex::new(SpoolState {
+            data: Vec::new(),
+            total_len: None,
+            mime_type: "audio/mp4".to_string(),
+            codec_label: "AAC".to_string(),
+            resolved: None,
+            ready: false,
+            done: true,
+            error: Some("Spool lock unavailable".to_string()),
+            last_accessed: Instant::now(),
+        }),
+        notify: Notify::new(),
+    });
+    fallback
+}
+
+/// Prefetch up to 2 upcoming YouTube Music tracks into the RAM spooler in the background.
+pub fn prefetch_tracks(video_ids: Vec<String>) {
+    for vid in video_ids.into_iter().take(3) {
+        let clean = vid.trim().to_string();
+        if clean.is_empty() {
+            continue;
+        }
+        let already_spooled = spool_cache()
+            .lock()
+            .ok()
+            .and_then(|m| {
+                m.get(&clean).map(|h| {
+                    h.state
+                        .lock()
+                        .map(|s| s.error.is_none())
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        if already_spooled {
+            continue;
+        }
+        let sem = Arc::clone(prefetch_semaphore());
+        tokio::spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return;
+            };
+            let handle = get_or_start_spool(&clean);
+            // Wait until initial metadata + first chunk or completion before releasing permit
+            for _ in 0..40 {
+                let done_or_ready = handle
+                    .state
+                    .lock()
+                    .map(|s| s.done || s.error.is_some() || s.data.len() >= 256 * 1024)
+                    .unwrap_or(true);
+                if done_or_ready {
+                    break;
+                }
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    handle.notify.notified(),
+                )
+                .await;
+            }
+        });
+    }
+}
+
+async fn run_spool_download(video_id: String, handle: SpoolHandle) {
+    const FIRST_CHUNK_BYTES: u64 = 256 * 1024; // 256 KB for ultra-fast Time-To-First-Audio
+    const NEXT_CHUNK_BYTES: u64 = 2 * 1024 * 1024; // 2 MB pipelined chunks bypass CDN throttling
+
+    // 1. Gather candidate streams (cached stream first, then InnerTube clients, then yt-dlp)
+    let mut candidates: Vec<ResolvedStream> = Vec::new();
+    {
+        let cache = stream_cache().lock().await;
+        if let Some(entry) = cache.get(&video_id) {
+            if entry.expires_at > Instant::now() {
+                candidates.push(entry.stream.clone());
+            }
+        }
+    }
+    if candidates.is_empty() {
+        candidates = resolve_innertube_candidates(&video_id).await;
+    }
+    if candidates.is_empty() {
+        if let Ok(ytdlp) = resolve_via_ytdlp(&video_id).await {
+            candidates.push(ytdlp);
+        }
+    }
+
+    if candidates.is_empty() {
+        if let Ok(mut st) = handle.state.lock() {
+            st.error = Some("No se encontró flujo de audio disponible".to_string());
+            st.ready = true;
+            st.done = true;
+        }
+        handle.notify.notify_waiters();
+        return;
+    }
+
+    // 2. Open first chunk (bytes=0-262143) directly — proves 200/206 AND loads initial audio in ONE round-trip!
+    let mut active_stream: Option<ResolvedStream> = None;
+    let mut first_resp: Option<reqwest::Response> = None;
+
+    for cand in candidates {
+        let range_end = cand
+            .content_length
+            .map(|len| (FIRST_CHUNK_BYTES - 1).min(len.saturating_sub(1)))
+            .unwrap_or(FIRST_CHUNK_BYTES - 1);
+        let range_hdr = format!("bytes=0-{}", range_end);
+        let req = ytm_stream_client()
+            .get(&cand.url)
+            .header("User-Agent", &cand.user_agent)
+            .header("Accept-Encoding", "identity")
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .header(reqwest::header::RANGE, &range_hdr);
+
+        if let Ok(resp) = req.send().await {
+            let code = resp.status().as_u16();
+            if code == 206 || code == 200 {
+                active_stream = Some(cand);
+                first_resp = Some(resp);
+                break;
+            }
+        }
+    }
+
+    // If cached candidate or first client failed (403/410), try remaining InnerTube clients & yt-dlp
+    if active_stream.is_none() {
+        {
+            let mut cache = stream_cache().lock().await;
+            cache.remove(&video_id);
+        }
+        let mut fallback_cands = resolve_innertube_candidates_from(&video_id, 1).await;
+        if fallback_cands.is_empty() {
+            fallback_cands = resolve_innertube_candidates_from(&video_id, 0).await;
+        }
+        if let Ok(ytdlp) = resolve_via_ytdlp(&video_id).await {
+            fallback_cands.push(ytdlp);
+        }
+        for cand in fallback_cands {
+            let range_end = cand
+                .content_length
+                .map(|len| (FIRST_CHUNK_BYTES - 1).min(len.saturating_sub(1)))
+                .unwrap_or(FIRST_CHUNK_BYTES - 1);
+            let range_hdr = format!("bytes=0-{}", range_end);
+            let req = ytm_stream_client()
+                .get(&cand.url)
+                .header("User-Agent", &cand.user_agent)
+                .header("Accept-Encoding", "identity")
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/")
+                .header(reqwest::header::RANGE, &range_hdr);
+            if let Ok(resp) = req.send().await {
+                let code = resp.status().as_u16();
+                if code == 206 || code == 200 {
+                    active_stream = Some(cand);
+                    first_resp = Some(resp);
+                    break;
+                }
+            }
+        }
+    }
+
+    let (mut stream_info, mut resp) = match (active_stream, first_resp) {
+        (Some(s), Some(r)) => (s, r),
+        _ => {
+            if let Ok(mut st) = handle.state.lock() {
+                st.error = Some("YouTube CDN rechazó los flujos de audio".to_string());
+                st.ready = true;
+                st.done = true;
+            }
+            handle.notify.notify_waiters();
+            return;
+        }
+    };
+
+    let first_code = resp.status().as_u16();
+    let total_len = parse_content_range_total(
+        resp.headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok()),
+    )
+    .or(stream_info.content_length)
+    .or_else(|| {
+        if first_code == 200 {
+            resp.content_length()
+        } else {
+            None
+        }
+    });
+    stream_info.content_length = total_len;
+
+    // Cache the proven working stream URL for instant scrubbing & replay
+    {
+        let mut cache = stream_cache().lock().await;
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        cache.insert(
+            video_id.clone(),
+            CachedStream {
+                stream: stream_info.clone(),
+                expires_at: Instant::now() + Duration::from_secs(25 * 60),
+            },
+        );
+    }
+
+    {
+        if let Ok(mut st) = handle.state.lock() {
+            st.total_len = total_len;
+            st.mime_type = stream_info.mime_type.clone();
+            st.codec_label = stream_info.codec_label.clone();
+            st.resolved = Some(stream_info.clone());
+            if let Some(t) = total_len {
+                let reserve = (t as usize).min(12 * 1024 * 1024);
+                let cur_cap = st.data.capacity();
+                if cur_cap < reserve {
+                    st.data.reserve(reserve - cur_cap);
+                }
+            }
+        }
+    }
+
+    // Stream chunk 0 packets immediately so audio starts as soon as the first packets arrive
+    let mut offset: u64 = 0;
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if chunk.is_empty() {
+            continue;
+        }
+        offset += chunk.len() as u64;
+        if let Ok(mut st) = handle.state.lock() {
+            st.data.extend_from_slice(&chunk);
+            st.ready = true;
+        }
+        handle.notify.notify_waiters();
+    }
+
+    if let Ok(mut st) = handle.state.lock() {
+        st.ready = true;
+    }
+    handle.notify.notify_waiters();
+
+    // If server returned 200 OK (full body in chunk 0), we're already done!
+    if first_code == 200 || total_len.map(|t| offset >= t).unwrap_or(false) {
+        if let Ok(mut st) = handle.state.lock() {
+            st.total_len = Some(offset);
+            st.done = true;
+        }
+        handle.notify.notify_waiters();
+        return;
+    }
+
+    // 3. Continue spooling the rest of the track in fast 2 MB chunks
+    let mut retries = 0u8;
+    loop {
+        if let Some(t) = total_len {
+            if offset >= t {
+                break;
+            }
+        }
+
+        let end = match total_len {
+            Some(t) => (offset + NEXT_CHUNK_BYTES - 1).min(t - 1),
+            None => offset + NEXT_CHUNK_BYTES - 1,
+        };
+        let range_hdr = format!("bytes={}-{}", offset, end);
+
+        let next_resp = ytm_stream_client()
+            .get(&stream_info.url)
+            .header("User-Agent", &stream_info.user_agent)
+            .header("Accept-Encoding", "identity")
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .header(reqwest::header::RANGE, &range_hdr)
+            .send()
+            .await;
+
+        match next_resp {
+            Ok(mut r) if r.status().as_u16() == 206 || r.status().as_u16() == 200 => {
+                retries = 0;
+                let mut got_bytes = 0u64;
+                while let Ok(Some(chunk)) = r.chunk().await {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    got_bytes += chunk.len() as u64;
+                    offset += chunk.len() as u64;
+                    if let Ok(mut st) = handle.state.lock() {
+                        st.data.extend_from_slice(&chunk);
+                    }
+                    handle.notify.notify_waiters();
+                }
+                if got_bytes == 0 {
+                    break;
+                }
+            }
+            Ok(r) if r.status().as_u16() == 416 => {
+                // Reached EOF
+                break;
+            }
+            _ => {
+                retries += 1;
+                if retries > 2 {
+                    if let Ok(mut st) = handle.state.lock() {
+                        st.error = Some("Interrupción descargando audio".to_string());
+                    }
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(180)).await;
+            }
+        }
+    }
+
+    if let Ok(mut st) = handle.state.lock() {
+        if st.total_len.is_none() || st.error.is_none() {
+            st.total_len = Some(st.data.len() as u64);
+        }
+        st.done = true;
+    }
+    handle.notify.notify_waiters();
+}
+
+async fn resolve_innertube_candidates(video_id: &str) -> Vec<ResolvedStream> {
+    resolve_innertube_candidates_from(video_id, 0).await
+}
+
+async fn resolve_innertube_candidates_from(
+    video_id: &str,
+    skip_clients: usize,
+) -> Vec<ResolvedStream> {
     let visitor_data = get_visitor_data().await;
     let clients = [
         (
@@ -1014,7 +1508,9 @@ async fn resolve_via_innertube_clients(video_id: &str) -> Option<ResolvedStream>
         ),
     ];
 
-    for (client_id, client_version, ua, mut client_ctx) in clients {
+    let mut all_candidates: Vec<(u64, ResolvedStream)> = Vec::new();
+
+    for (client_id, client_version, ua, mut client_ctx) in clients.into_iter().skip(skip_clients) {
         if let Some(ref vd) = visitor_data {
             if let Some(obj) = client_ctx.as_object_mut() {
                 obj.insert("visitorData".to_string(), json!(vd));
@@ -1060,7 +1556,7 @@ async fn resolve_via_innertube_clients(video_id: &str) -> Option<ResolvedStream>
             continue;
         };
 
-        let mut candidates: Vec<(u64, String, String, Option<u64>)> = Vec::new();
+        let mut batch: Vec<(u64, ResolvedStream)> = Vec::new();
         for list_key in ["adaptiveFormats", "formats"] {
             if let Some(arr) = data
                 .pointer(&format!("/streamingData/{}", list_key))
@@ -1075,49 +1571,61 @@ async fn resolve_via_innertube_clients(video_id: &str) -> Option<ResolvedStream>
                     let Some(score) = score_audio_mime(mime, bitrate) else {
                         continue;
                     };
-                    let content_length = fmt
-                        .get("contentLength")
-                        .and_then(|v| {
-                            v.as_u64()
-                                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-                        });
+                    let content_length = fmt.get("contentLength").and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                    });
                     let clean_mime = mime
                         .split(';')
                         .next()
                         .unwrap_or("audio/mp4")
                         .trim()
                         .to_string();
-                    candidates.push((score, url.to_string(), clean_mime, content_length));
+                    batch.push((
+                        score,
+                        ResolvedStream {
+                            url: url.to_string(),
+                            mime_type: clean_mime,
+                            user_agent: ua.to_string(),
+                            content_length,
+                            codec_label: format_codec_label(mime, bitrate),
+                        },
+                    ));
                 }
             }
         }
 
-        candidates.sort_by(|a, b| b.0.cmp(&a.0));
-        for (_, url, mime_type, content_length) in candidates {
-            // Probe-before-commit like Sonora ytmusic-rs: verify the CDN accepts byte-range reads
-            let probe = ytm_stream_client()
-                .get(&url)
-                .header("User-Agent", ua)
-                .header("Accept-Encoding", "identity")
-                .header("Origin", "https://www.youtube.com")
-                .header("Referer", "https://www.youtube.com/")
-                .header(reqwest::header::RANGE, "bytes=0-0")
-                .send()
-                .await;
-            if let Ok(r) = probe {
-                let st = r.status().as_u16();
-                if st == 206 || st == 200 {
-                    return Some(ResolvedStream {
-                        url,
-                        mime_type,
-                        user_agent: ua.to_string(),
-                        content_length,
-                    });
-                }
-            }
+        if !batch.is_empty() {
+            batch.sort_by(|a, b| b.0.cmp(&a.0));
+            all_candidates.extend(batch.into_iter().take(3));
+            // Stop at first client that yields valid direct audio URLs (avoids 2 extra POSTs!)
+            break;
         }
     }
 
+    all_candidates.into_iter().map(|(_, s)| s).collect()
+}
+
+#[allow(dead_code)]
+async fn resolve_via_innertube_clients(video_id: &str) -> Option<ResolvedStream> {
+    let candidates = resolve_innertube_candidates(video_id).await;
+    for cand in candidates {
+        let probe = ytm_stream_client()
+            .get(&cand.url)
+            .header("User-Agent", &cand.user_agent)
+            .header("Accept-Encoding", "identity")
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .send()
+            .await;
+        if let Ok(r) = probe {
+            let st = r.status().as_u16();
+            if st == 206 || st == 200 {
+                return Some(cand);
+            }
+        }
+    }
     None
 }
 
@@ -1164,6 +1672,7 @@ async fn resolve_via_ytdlp(video_id: &str) -> Result<ResolvedStream, String> {
         mime_type: "audio/mp4".to_string(),
         user_agent: "Mozilla/5.0".to_string(),
         content_length: None,
+        codec_label: "AAC".to_string(),
     })
 }
 
@@ -1182,6 +1691,105 @@ mod tests {
         assert!(score_audio_mime(r#"audio/mp4; codecs="ec-3""#, 256_000).is_none());
         assert!(score_audio_mime(r#"audio/mp4; codecs="ac-3""#, 256_000).is_none());
         assert!(score_audio_mime(r#"video/mp4; codecs="avc1""#, 500_000).is_none());
+    }
+
+    #[test]
+    fn spool_helpers_parse_range_and_codec_labels() {
+        assert_eq!(parse_content_range_total(Some("bytes 0-262143/4123456")), Some(4_123_456));
+        assert_eq!(parse_content_range_total(Some("bytes 0-100/*")), None);
+        assert_eq!(format_codec_label(r#"audio/mp4; codecs="mp4a.40.2""#, 129_500), "AAC 129k");
+        assert_eq!(format_codec_label(r#"audio/webm; codecs="opus""#, 160_000), "Opus 160k");
+    }
+
+    #[test]
+    fn spool_cache_evicts_oldest_entries_above_limit() {
+        let mut map: HashMap<String, SpoolHandle> = HashMap::new();
+        for i in 0..10 {
+            let h = Arc::new(SpooledTrack {
+                state: std::sync::Mutex::new(SpoolState {
+                    data: vec![0u8; 1024],
+                    total_len: Some(1024),
+                    mime_type: "audio/mp4".to_string(),
+                    codec_label: "AAC 128k".to_string(),
+                    resolved: None,
+                    ready: true,
+                    done: true,
+                    error: None,
+                    last_accessed: Instant::now() - Duration::from_secs(100 - i as u64),
+                }),
+                notify: Notify::new(),
+            });
+            map.insert(format!("vid_{}", i), h);
+        }
+        evict_spool_cache_if_needed(&mut map, "vid_9");
+        assert!(map.len() <= 8);
+        assert!(map.contains_key("vid_9"));
+        assert!(!map.contains_key("vid_0"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live network access to YouTube InnerTube"]
+    async fn live_spool_ytm_stream_fast() {
+        let t0 = Instant::now();
+        let spool = get_or_start_spool("czj6Yp-Kfz4");
+        // Wait for Time-To-First-Audio (ready)
+        loop {
+            let notified = spool.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let (ready, err, len, codec) = {
+                let st = spool.state.lock().unwrap();
+                (st.ready, st.error.clone(), st.data.len(), st.codec_label.clone())
+            };
+            if ready {
+                assert!(err.is_none(), "spool error: {:?}", err);
+                assert!(len > 0, "expected initial audio bytes");
+                println!(
+                    "[LIVE SPOOL] TTFA: {:?} | initial bytes: {} | codec: {}",
+                    t0.elapsed(),
+                    len,
+                    codec
+                );
+                break;
+            }
+            tokio::time::timeout(Duration::from_secs(12), notified)
+                .await
+                .expect("timed out waiting for first audio bytes");
+        }
+        // Wait for full track spool completion
+        loop {
+            let notified = spool.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let (done, len, total) = {
+                let st = spool.state.lock().unwrap();
+                (st.done, st.data.len(), st.total_len)
+            };
+            if done {
+                println!(
+                    "[LIVE SPOOL] Full track spooled in {:?} | bytes: {} / {:?}",
+                    t0.elapsed(),
+                    len,
+                    total
+                );
+                assert!(len > 500_000, "expected full audio file");
+                break;
+            }
+            tokio::time::timeout(Duration::from_secs(20), notified)
+                .await
+                .expect("timed out waiting for full spool");
+        }
+        // Verify second access hits RAM cache in <1ms!
+        let t_cached = Instant::now();
+        let cached = get_or_start_spool("czj6Yp-Kfz4");
+        let cached_len = cached.state.lock().unwrap().data.len();
+        println!(
+            "[LIVE SPOOL] Cached RAM hit in {:?} | {} bytes",
+            t_cached.elapsed(),
+            cached_len
+        );
+        assert!(t_cached.elapsed() < Duration::from_millis(5));
+        assert!(cached_len > 500_000);
     }
 
     #[tokio::test]

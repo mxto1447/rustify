@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from "react";
-import { Info, Repeat, RotateCcw, Save, Sliders, X } from "lucide-react";
+import { Info, Plus, Repeat, RotateCcw, Save, Sliders, Speaker, Trash2, X } from "lucide-react";
 import { api, formatMs } from "../api";
 import { audioEngine, EQ_FREQUENCIES, EQ_PRESETS } from "../audioEngine";
-import type { EqProfile } from "../types";
+import type { EqProfile, ParametricBand } from "../types";
 
 interface Props {
   eqEnabled: boolean;
   eqPreset: string;
   eqBands: number[];
+  parametricEqEnabled?: boolean;
+  parametricBands?: ParametricBand[];
   visualizerStyle: "bars" | "wave" | "halo" | "off";
   activeSource?: string;
   crossfadeSecs: number;
@@ -15,6 +17,7 @@ interface Props {
   bassBoostDb: number;
   stereoPan: number;
   onChangeEq: (enabled: boolean, preset: string, bands: number[]) => void;
+  onChangeParametricEq?: (enabled: boolean, bands: ParametricBand[]) => void;
   onChangeVisualizer: (style: "bars" | "wave" | "halo" | "off") => void;
   onUpdateAudioOptions: (patch: {
     crossfade_secs?: number;
@@ -32,6 +35,8 @@ const EqualizerViewInner: React.FC<Props> = ({
   eqEnabled,
   eqPreset,
   eqBands,
+  parametricEqEnabled = false,
+  parametricBands = [],
   visualizerStyle,
   activeSource = "none",
   crossfadeSecs,
@@ -39,6 +44,7 @@ const EqualizerViewInner: React.FC<Props> = ({
   bassBoostDb,
   stereoPan,
   onChangeEq,
+  onChangeParametricEq,
   onChangeVisualizer,
   onUpdateAudioOptions,
 }) => {
@@ -47,9 +53,17 @@ const EqualizerViewInner: React.FC<Props> = ({
   const [playbackRate, setPlaybackRate] = useState(() => audioEngine.getPlaybackRate());
   const [preampDb, setPreampDb] = useState(() => audioEngine.getPreampDb());
   const [loopSeg, setLoopSeg] = useState(() => audioEngine.getLoopSegment());
+  const [audioOutputs, setAudioOutputs] = useState<MediaDeviceInfo[]>([]);
+  const [selectedSink, setSelectedSink] = useState(() => audioEngine.getOutputDeviceId());
 
   useEffect(() => {
     void api.listEqProfiles().then(setCustomProfiles).catch(() => {});
+    if (navigator.mediaDevices?.enumerateDevices) {
+      void navigator.mediaDevices
+        .enumerateDevices()
+        .then((list) => setAudioOutputs(list.filter((d) => d.kind === "audiooutput")))
+        .catch(() => {});
+    }
   }, []);
 
   const handleSaveProfile = async () => {
@@ -82,7 +96,45 @@ const EqualizerViewInner: React.FC<Props> = ({
     onChangeEq(true, "Personalizado", next);
   };
 
-  const supportsDsp = activeSource === "local" || activeSource === "youtube";
+  const supportsDsp =
+    activeSource === "local" ||
+    activeSource === "youtube" ||
+    activeSource === "subsonic" ||
+    activeSource === "jellyfin" ||
+    activeSource === "deezer" ||
+    activeSource === "radio";
+
+  const addParametricBand = () => {
+    if (!onChangeParametricEq) return;
+    const next: ParametricBand[] = [
+      ...parametricBands,
+      {
+        id: `pb-${Date.now()}`,
+        frequency: 1000,
+        gain: 2.5,
+        q: 1.4,
+        filter_type: "peaking",
+        enabled: true,
+      },
+    ];
+    onChangeParametricEq(true, next);
+  };
+
+  const updateParametricBand = (id: string, patch: Partial<ParametricBand>) => {
+    if (!onChangeParametricEq) return;
+    onChangeParametricEq(
+      parametricEqEnabled,
+      parametricBands.map((b) => (b.id === id ? { ...b, ...patch } : b))
+    );
+  };
+
+  const removeParametricBand = (id: string) => {
+    if (!onChangeParametricEq) return;
+    onChangeParametricEq(
+      parametricEqEnabled,
+      parametricBands.filter((b) => b.id !== id)
+    );
+  };
 
   return (
     <div>
@@ -380,6 +432,148 @@ const EqualizerViewInner: React.FC<Props> = ({
             Restablecer DSP
           </button>
         </div>
+      </div>
+
+      {/* Sonora Parametric Equalizer & Output Device Selector */}
+      <div className="glass-panel" style={{ marginBottom: 22 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10 }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 15 }}>Ecualizador Paramétrico Sonora (Hz / Q / Filtro)</div>
+            <div style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
+              Añade filtros paramétricos precisos (Peaking, LowShelf, HighShelf, LowPass, HighPass).
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            {onChangeParametricEq && (
+              <>
+                <button
+                  type="button"
+                  className={`glass-btn ${parametricEqEnabled ? "primary" : ""}`}
+                  onClick={() => onChangeParametricEq(!parametricEqEnabled, parametricBands)}
+                >
+                  {parametricEqEnabled ? "Paramétrico Activo" : "Activar Paramétrico"}
+                </button>
+                <button type="button" className="glass-btn" onClick={addParametricBand}>
+                  <Plus size={14} />
+                  Añadir banda
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {parametricBands.length === 0 ? (
+          <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginBottom: 12 }}>
+            Sin bandas paramétricas aún. Pulsa <strong>"Añadir banda"</strong> para moldear frecuencias exactas (ej. 60 Hz LowShelf +3.5 dB).
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
+            {parametricBands.map((b) => (
+              <div
+                key={b.id}
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "auto 120px 1fr 1fr 1fr auto",
+                  gap: 8,
+                  alignItems: "center",
+                  padding: "8px 10px",
+                  borderRadius: 10,
+                  background: "rgba(255,255,255,0.035)",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={b.enabled}
+                  onChange={(e) => updateParametricBand(b.id, { enabled: e.target.checked })}
+                />
+                <select
+                  className="text-input"
+                  value={b.filter_type}
+                  onChange={(e) =>
+                    updateParametricBand(b.id, {
+                      filter_type: e.target.value as ParametricBand["filter_type"],
+                    })
+                  }
+                  style={{ padding: "5px 8px", fontSize: 12 }}
+                >
+                  <option value="peaking">Peaking</option>
+                  <option value="lowshelf">LowShelf</option>
+                  <option value="highshelf">HighShelf</option>
+                  <option value="lowpass">LowPass</option>
+                  <option value="highpass">HighPass</option>
+                </select>
+                <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
+                  Freq: <strong>{Math.round(b.frequency)} Hz</strong>
+                  <input
+                    type="range"
+                    className="range-slider"
+                    min={20}
+                    max={18000}
+                    step={10}
+                    value={b.frequency}
+                    onChange={(e) => updateParametricBand(b.id, { frequency: Number(e.target.value) })}
+                  />
+                </label>
+                <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
+                  Gain: <strong>{b.gain > 0 ? `+${b.gain.toFixed(1)}` : b.gain.toFixed(1)} dB</strong>
+                  <input
+                    type="range"
+                    className="range-slider"
+                    min={-12}
+                    max={12}
+                    step={0.5}
+                    value={b.gain}
+                    onChange={(e) => updateParametricBand(b.id, { gain: Number(e.target.value) })}
+                  />
+                </label>
+                <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
+                  Q: <strong>{b.q.toFixed(2)}</strong>
+                  <input
+                    type="range"
+                    className="range-slider"
+                    min={0.3}
+                    max={10}
+                    step={0.1}
+                    value={b.q}
+                    onChange={(e) => updateParametricBand(b.id, { q: Number(e.target.value) })}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="Eliminar banda"
+                  onClick={() => removeParametricBand(b.id)}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {audioOutputs.length > 0 && (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, paddingTop: 10, borderTop: "1px solid var(--border-subtle)" }}>
+            <Speaker size={15} color="var(--accent)" />
+            <span style={{ fontSize: 12.5, minWidth: 140 }}>Dispositivo de salida</span>
+            <select
+              className="text-input"
+              value={selectedSink}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSelectedSink(nextId);
+                void audioEngine.setOutputDevice(nextId);
+              }}
+              style={{ maxWidth: 360 }}
+            >
+              <option value="">Salida predeterminada del sistema</option>
+              {audioOutputs.map((dev) => (
+                <option key={dev.deviceId} value={dev.deviceId}>
+                  {dev.label || `Salida de audio (${dev.deviceId.slice(0, 8)})`}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {/* Visualizer style */}

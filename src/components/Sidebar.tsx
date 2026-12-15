@@ -13,8 +13,10 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Puzzle,
   Radio,
   Search,
+  Server,
   Settings,
   Sliders,
   Wallpaper,
@@ -73,6 +75,7 @@ const SidebarInner: React.FC<Props> = ({
     { id: "now", label: "Reproduciendo", icon: <Disc3 size={17} /> },
     { id: "search", label: "Buscar", icon: <Search size={17} /> },
     { id: "youtube", label: "YouTube Music", icon: <Youtube size={17} /> },
+    { id: "providers", label: "Servidores y Radio", icon: <Server size={17} /> },
     { id: "library", label: "Biblioteca", icon: <Library size={17} /> },
     { id: "jam", label: "Jam & Remoto", icon: <Radio size={17} />, liveDot: jamActive },
     { id: "history", label: "Historial y Stats", icon: <BarChart3 size={17} /> },
@@ -85,6 +88,7 @@ const SidebarInner: React.FC<Props> = ({
     badge?: string;
     highlightBadge?: boolean;
   }[] = [
+    { id: "plugins", label: "Plugins", icon: <Puzzle size={17} /> },
     {
       id: "wallpaper",
       label: "Fondos",

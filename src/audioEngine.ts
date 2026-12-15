@@ -1,3 +1,5 @@
+import type { ParametricBand } from "./types";
+
 export const EQ_FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 
 export const EQ_PRESETS: Record<string, number[]> = {
@@ -21,6 +23,8 @@ class LocalAudioEngine {
   private mixBus: GainNode | null = null;
   private bassFilter: BiquadFilterNode | null = null;
   private filters: BiquadFilterNode[] = [];
+  private parametricEntry: GainNode | null = null;
+  private parametricNodes: BiquadFilterNode[] = [];
   private compressor: DynamicsCompressorNode | null = null;
   private makeupGain: GainNode | null = null;
   private preamp: GainNode | null = null;
@@ -31,6 +35,9 @@ class LocalAudioEngine {
 
   private eqEnabled = false;
   private bands = new Array(10).fill(0);
+  private parametricEnabled = false;
+  private parametricBands: ParametricBand[] = [];
+  private outputDeviceId = "";
   private preampDb = 0;
   private bassBoostDb = 0;
   private stereoPan = 0;
@@ -48,27 +55,93 @@ class LocalAudioEngine {
   private nearEndListener: (() => void) | null = null;
   private nearEndTriggeredDeckUrl = "";
   private fadePauseTimer: number | null = null;
+  private idleSuspendTimer: number | null = null;
+  private buffering = false;
+  private preloadedUrl = "";
   private playSeq = 0;
 
   constructor() {
     this.decks = [this.createDeck(0), this.createDeck(1)];
   }
 
+  private cancelIdleSuspend() {
+    if (this.idleSuspendTimer !== null) {
+      window.clearTimeout(this.idleSuspendTimer);
+      this.idleSuspendTimer = null;
+    }
+  }
+
+  private scheduleIdleSuspend() {
+    this.cancelIdleSuspend();
+    this.idleSuspendTimer = window.setTimeout(() => {
+      this.idleSuspendTimer = null;
+      if (
+        !this.buffering &&
+        this.ctx &&
+        this.ctx.state === "running" &&
+        this.decks[0].paused &&
+        this.decks[1].paused
+      ) {
+        void this.ctx.suspend().catch(() => {});
+      }
+    }, 5000);
+  }
+
+  private ensureContextRunning() {
+    this.cancelIdleSuspend();
+    if (this.ctx && this.ctx.state === "suspended") {
+      void this.ctx.resume().catch(() => {});
+    }
+  }
+
   private createDeck(index: 0 | 1): HTMLAudioElement {
     const el = new Audio();
     el.crossOrigin = "anonymous";
-    el.preload = "metadata";
+    el.preload = "auto";
     el.volume = this.volumeNorm;
 
+    el.addEventListener("loadstart", () => {
+      if (index === this.activeDeck && el.src) {
+        this.buffering = true;
+        this.stateListener?.();
+      }
+    });
+    el.addEventListener("waiting", () => {
+      if (index === this.activeDeck) {
+        this.buffering = true;
+        this.stateListener?.();
+      }
+    });
+    el.addEventListener("canplay", () => {
+      if (index === this.activeDeck && this.buffering) {
+        this.buffering = false;
+        this.stateListener?.();
+      }
+    });
+    el.addEventListener("playing", () => {
+      if (index === this.activeDeck) {
+        this.ensureContextRunning();
+        this.buffering = false;
+        this.stateListener?.();
+      }
+    });
     el.addEventListener("play", () => {
-      if (index === this.activeDeck) this.stateListener?.();
+      if (index === this.activeDeck) {
+        this.ensureContextRunning();
+        this.stateListener?.();
+      }
     });
     el.addEventListener("pause", () => {
       if (index === this.activeDeck) {
-        const other = index === 0 ? 1 : 0;
-        if (this.ctx && this.ctx.state === "running" && this.decks[other].paused) {
-          void this.ctx.suspend().catch(() => {});
+        if (!this.buffering) {
+          this.scheduleIdleSuspend();
         }
+        this.stateListener?.();
+      }
+    });
+    el.addEventListener("error", () => {
+      if (index === this.activeDeck) {
+        this.buffering = false;
         this.stateListener?.();
       }
     });
@@ -82,10 +155,8 @@ class LocalAudioEngine {
     });
     el.addEventListener("ended", () => {
       if (index !== this.activeDeck) return;
-      const other = index === 0 ? 1 : 0;
-      if (this.ctx && this.ctx.state === "running" && this.decks[other].paused) {
-        void this.ctx.suspend().catch(() => {});
-      }
+      this.buffering = false;
+      this.scheduleIdleSuspend();
       this.endedListener?.();
     });
     return el;
@@ -133,10 +204,14 @@ class LocalAudioEngine {
       return filter;
     });
 
+    this.parametricEntry = this.ctx.createGain();
+    this.parametricEntry.gain.value = 1;
+    prev.connect(this.parametricEntry);
+
     this.compressor = this.ctx.createDynamicsCompressor();
     this.makeupGain = this.ctx.createGain();
     this.applyNormalizationParams();
-    prev.connect(this.compressor);
+    this.rebuildParametricChain();
     this.compressor.connect(this.makeupGain);
 
     this.preamp = this.ctx.createGain();
@@ -196,15 +271,40 @@ class LocalAudioEngine {
     }
   }
 
+  /**
+   * Warm the standby deck with the upcoming track URL for near-instant gapless transitions.
+   */
+  preloadUrl(url: string) {
+    if (!url || this.preloadedUrl === url) return;
+    if (this.fadePauseTimer !== null) return;
+    const otherIdx: 0 | 1 = this.activeDeck === 0 ? 1 : 0;
+    const standby = this.decks[otherIdx];
+    if (!standby.paused || standby.src === url) {
+      this.preloadedUrl = url;
+      return;
+    }
+    this.preloadedUrl = url;
+    standby.src = url;
+    standby.preload = "auto";
+    standby.load();
+  }
+
+  isBuffering(): boolean {
+    return this.buffering;
+  }
+
   async playUrl(url: string) {
     const seq = ++this.playSeq;
+    this.cancelIdleSuspend();
     this.ensureContext();
     if (this.ctx && this.ctx.state === "suspended") {
-      await this.ctx.resume();
+      await this.ctx.resume().catch(() => {});
     }
 
     this.clearLoopSegment();
     this.nearEndTriggeredDeckUrl = "";
+    this.buffering = true;
+    this.stateListener?.();
 
     const shouldCrossfade =
       this.crossfadeSecs >= 0.5 &&
@@ -216,6 +316,14 @@ class LocalAudioEngine {
       window.clearTimeout(this.fadePauseTimer);
       this.fadePauseTimer = null;
     }
+
+    const otherIdx: 0 | 1 = this.activeDeck === 0 ? 1 : 0;
+    const standbyEl = this.decks[otherIdx];
+    const standbyHasPreloaded =
+      Boolean(url) &&
+      this.preloadedUrl === url &&
+      standbyEl.src.endsWith(url) &&
+      standbyEl.readyState >= 2;
 
     if (shouldCrossfade && this.ctx && this.deckGains[0] && this.deckGains[1]) {
       const outgoingIdx = this.activeDeck;
@@ -237,11 +345,16 @@ class LocalAudioEngine {
       inGain.gain.setValueAtTime(0.001, now);
       inGain.gain.linearRampToValueAtTime(1, now + dur);
 
-      incomingEl.pause();
-      incomingEl.src = url;
+      if (!standbyHasPreloaded) {
+        incomingEl.pause();
+        incomingEl.src = url;
+        incomingEl.load();
+      } else {
+        this.preloadedUrl = "";
+        incomingEl.currentTime = 0;
+      }
       incomingEl.volume = this.volumeNorm;
       incomingEl.playbackRate = this.playbackRate;
-      incomingEl.load();
 
       this.fadePauseTimer = window.setTimeout(() => {
         if (this.activeDeck !== outgoingIdx) {
@@ -250,8 +363,17 @@ class LocalAudioEngine {
       }, Math.round(dur * 1000) + 120);
 
       try {
+        this.ensureContextRunning();
         await incomingEl.play();
+        if (seq === this.playSeq) {
+          this.buffering = false;
+          this.stateListener?.();
+        }
       } catch (err) {
+        if (seq === this.playSeq) {
+          this.buffering = false;
+          this.stateListener?.();
+        }
         if ((err as { name?: string })?.name === "AbortError" && seq !== this.playSeq) {
           return;
         }
@@ -260,9 +382,47 @@ class LocalAudioEngine {
       return;
     }
 
-    // Standard immediate playback
-    const otherIdx: 0 | 1 = this.activeDeck === 0 ? 1 : 0;
-    this.decks[otherIdx].pause();
+    // Fast gapless deck swap if standby already preloaded this exact URL
+    if (standbyHasPreloaded) {
+      const prevIdx = this.activeDeck;
+      const prevEl = this.decks[prevIdx];
+      this.activeDeck = otherIdx;
+      this.preloadedUrl = "";
+
+      if (this.ctx) {
+        const now = this.ctx.currentTime;
+        this.deckGains[otherIdx]?.gain.cancelScheduledValues(now);
+        this.deckGains[otherIdx]?.gain.setValueAtTime(1, now);
+        this.deckGains[prevIdx]?.gain.cancelScheduledValues(now);
+        this.deckGains[prevIdx]?.gain.setValueAtTime(0, now);
+      }
+
+      prevEl.pause();
+      standbyEl.currentTime = 0;
+      standbyEl.volume = this.volumeNorm;
+      standbyEl.playbackRate = this.playbackRate;
+      try {
+        this.ensureContextRunning();
+        await standbyEl.play();
+        if (seq === this.playSeq) {
+          this.buffering = false;
+          this.stateListener?.();
+        }
+      } catch (err) {
+        if (seq === this.playSeq) {
+          this.buffering = false;
+          this.stateListener?.();
+        }
+        if ((err as { name?: string })?.name === "AbortError" && seq !== this.playSeq) {
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    // Standard immediate playback on active deck
+    standbyEl.pause();
     if (this.ctx) {
       const now = this.ctx.currentTime;
       this.deckGains[this.activeDeck]?.gain.cancelScheduledValues(now);
@@ -277,8 +437,20 @@ class LocalAudioEngine {
     this.audio.playbackRate = this.playbackRate;
     this.audio.load();
     try {
+      this.ensureContextRunning();
+      if (this.ctx && this.ctx.state === "suspended") {
+        await this.ctx.resume().catch(() => {});
+      }
       await this.audio.play();
+      if (seq === this.playSeq) {
+        this.buffering = false;
+        this.stateListener?.();
+      }
     } catch (err) {
+      if (seq === this.playSeq) {
+        this.buffering = false;
+        this.stateListener?.();
+      }
       if ((err as { name?: string })?.name === "AbortError" && seq !== this.playSeq) {
         return;
       }
@@ -287,9 +459,10 @@ class LocalAudioEngine {
   }
 
   async togglePlay() {
+    this.cancelIdleSuspend();
     this.ensureContext();
     if (this.ctx && this.ctx.state === "suspended") {
-      await this.ctx.resume();
+      await this.ctx.resume().catch(() => {});
     }
     if (this.audio.paused) {
       await this.audio.play();
@@ -300,12 +473,11 @@ class LocalAudioEngine {
 
   pause() {
     this.playSeq += 1;
+    this.buffering = false;
     for (const el of this.decks) {
       if (!el.paused) el.pause();
     }
-    if (this.ctx && this.ctx.state === "running") {
-      void this.ctx.suspend().catch(() => {});
-    }
+    this.scheduleIdleSuspend();
   }
 
   seek(ms: number) {
@@ -318,6 +490,65 @@ class LocalAudioEngine {
     this.volumeNorm = Math.max(0, Math.min(1, percent / 100));
     this.decks[0].volume = this.volumeNorm;
     this.decks[1].volume = this.volumeNorm;
+  }
+
+  private rebuildParametricChain() {
+    if (!this.ctx || !this.parametricEntry || !this.compressor) return;
+    try {
+      this.parametricEntry.disconnect();
+    } catch {
+      // ignore
+    }
+    for (const node of this.parametricNodes) {
+      try {
+        node.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.parametricNodes = [];
+
+    let prev: AudioNode = this.parametricEntry;
+    if (this.parametricEnabled) {
+      for (const band of this.parametricBands) {
+        if (!band.enabled) continue;
+        const node = this.ctx.createBiquadFilter();
+        node.type = band.filter_type || "peaking";
+        node.frequency.value = Math.max(20, Math.min(20000, band.frequency || 1000));
+        node.Q.value = Math.max(0.2, Math.min(18, band.q || 1.2));
+        node.gain.value = Math.max(-15, Math.min(15, band.gain || 0));
+        prev.connect(node);
+        prev = node;
+        this.parametricNodes.push(node);
+      }
+    }
+    prev.connect(this.compressor);
+  }
+
+  setParametricEq(enabled: boolean, bands: ParametricBand[]) {
+    this.parametricEnabled = enabled;
+    this.parametricBands = bands.map((b) => ({ ...b }));
+    this.rebuildParametricChain();
+  }
+
+  async setOutputDevice(sinkId: string): Promise<boolean> {
+    this.outputDeviceId = sinkId;
+    let ok = true;
+    for (const deck of this.decks) {
+      const target = deck as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+      if (typeof target.setSinkId === "function") {
+        try {
+          await target.setSinkId(sinkId);
+        } catch {
+          ok = false;
+        }
+      }
+    }
+    return ok;
+  }
+
+  getOutputDeviceId(): string {
+    return this.outputDeviceId;
   }
 
   setEq(enabled: boolean, bands: number[]) {

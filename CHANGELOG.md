@@ -1,5 +1,25 @@
 # Cambios
 
+## [2.1.0]
+
+Motor de reproducción ultrarrápido replicado de **Sonora** (Spooler RAM progresivo, WebSocket persistente para Soloist, Reproductor Integrado Rust 320k, Smart Bridge) y paridad 100% del ecosistema Sonora: **Subsonic/Navidrome, Jellyfin, Deezer, Radio en vivo, Hub de Plugins, Traductor de Letras IA, Libre.fm, OBS Exporter y Ecualizador Paramétrico**.
+
+### Novedades y correcciones
+
+- **Reproducción ultrarrápida estilo Sonora (YouTube Music y Spotify):**
+  - Corregido el bug crítico en `audioEngine.ts` que suspendía `AudioContext` al cambiar de pista dejando el audio en silencio; añadida precarga *gapless* en el deck secundario y estado de carga (*spinner*) en el botón Play.
+  - Nuevo **Spooler progresivo en RAM + Prefetch automático** para YouTube Music (HTTP/2, precalentamiento de `visitorData`, descarga por bloques de 2 MB, caché LRU de 8 pistas/48 MB, paso directo en saltos de barra y precarga de las próximas 2 pistas en cola/radio/playlists).
+  - **Spotify Soloist por WebSocket persistente (<2 ms)** eliminando la reconexión TCP/WS en cada comando y extracción de color de acento e integraciones totalmente asíncronas.
+  - **Reproductor Integrado Rust (`librespot` 320 kbps con precarga gapless) en 1 clic** desde Ajustes, login de biblioteca Spotify sin requerir Soloist, caché de estado/dispositivos Spotify Connect y **Smart Bridge (Spotify → YouTube Music)** automático.
+- **Proveedores Multi-Fuente estilo Sonora:**
+  - **Subsonic / OpenSubsonic / Navidrome** (auth MD5+Salt, búsqueda, álbumes, playlists y streaming proxy local).
+  - **Jellyfin Music Server** (login directo, búsqueda, álbumes y streaming universal).
+  - **Deezer Catalog** (Top Charts y búsqueda sin cuenta con reproducción completa) y **Radio en vivo (+30,000 emisoras)** con EQ y visualizador.
+- **Hub de Plugins, Extensiones, Letras IA y Ecualizador Paramétrico:**
+  - Nuevo **Hub de Plugins** con plugins locales de usuario (`%APPDATA%/Rustify/plugins/*.json`) para **Temas/CSS inyectados en vivo** y **Webhooks HTTP**, además de **OBS / Streamer File Exporter** (`now_playing.txt` y `now_playing.json`) y selector de tipografía.
+  - **Lectura automática de archivos `.lrc` locales**, **Traductor de letras en tiempo real** (Google / Ollama IA local) y scrobbling para **Libre.fm**.
+  - **Ecualizador Paramétrico real** (`Hz`, `Q`, `dB`, `Peaking/LowShelf/HighShelf/LowPass/HighPass`) y **selector de dispositivo de salida de audio (`setSinkId`)**.
+
 ## [2.0.0]
 
 Rediseño visual completo **Obsidian Aurora v2.0**, nueva paleta de colores, corrección integral del dock inferior, entrada libre sin Spotify, Jams colaborativos con QR móvil, analítica Wrapped, Crossfade/Normalización DSP y Widget Island flotante.

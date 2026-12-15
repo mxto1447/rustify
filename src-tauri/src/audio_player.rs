@@ -47,7 +47,7 @@ pub struct NativeAudioPlayer {
     engine: Mutex<Option<ActiveEngine>>,
     state: Arc<Mutex<PlaybackMemory>>,
     http: Client,
-    accent_cache: Mutex<HashMap<String, RgbColor>>,
+    accent_cache: Arc<Mutex<HashMap<String, RgbColor>>>,
     app_handle: Arc<Mutex<Option<tauri::AppHandle>>>,
 }
 
@@ -65,7 +65,7 @@ impl NativeAudioPlayer {
             engine: Mutex::new(None),
             state: Arc::new(Mutex::new(mem)),
             http,
-            accent_cache: Mutex::new(HashMap::new()),
+            accent_cache: Arc::new(Mutex::new(HashMap::new())),
             app_handle: Arc::new(Mutex::new(None)),
         })
     }
@@ -309,24 +309,45 @@ impl NativeAudioPlayer {
 
     async fn accent_for_url(&self, url: &str) -> RgbColor {
         {
-            let cache = self.accent_cache.lock().await;
+            let mut cache = self.accent_cache.lock().await;
             if let Some(c) = cache.get(url) {
                 return c.clone();
             }
+            if cache.len() > 64 {
+                cache.clear();
+            }
+            cache.insert(url.to_string(), RgbColor::default());
         }
-        let color = match self.http.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                Ok(b) => crate::smtc::extract_accent_color(&b),
-                Err(_) => RgbColor::default(),
-            },
-            _ => RgbColor::default(),
-        };
-        let mut cache = self.accent_cache.lock().await;
-        if cache.len() > 64 {
-            cache.clear();
-        }
-        cache.insert(url.to_string(), color.clone());
-        color
+        let http = self.http.clone();
+        let cache_arc = Arc::clone(&self.accent_cache);
+        let state_arc = Arc::clone(&self.state);
+        let app_arc = Arc::clone(&self.app_handle);
+        let url_owned = url.to_string();
+        tokio::spawn(async move {
+            let color = match http.get(&url_owned).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                    Ok(b) => crate::smtc::extract_accent_color(&b),
+                    Err(_) => RgbColor::default(),
+                },
+                _ => RgbColor::default(),
+            };
+            cache_arc.lock().await.insert(url_owned.clone(), color.clone());
+            {
+                let mut st = state_arc.lock().await;
+                if st
+                    .current_track
+                    .as_ref()
+                    .and_then(|t| t.cover_url.as_deref())
+                    == Some(url_owned.as_str())
+                {
+                    st.accent_color = color;
+                }
+            }
+            if let Some(ref handle) = *app_arc.lock().await {
+                let _ = handle.emit("playback-updated", ());
+            }
+        });
+        RgbColor::default()
     }
 
     pub async fn play_track(
@@ -340,6 +361,11 @@ impl NativeAudioPlayer {
 
         let uri = SpotifyUri::from_uri(&track.uri)
             .map_err(|_| format!("URI de pista inválida: {}", track.uri))?;
+
+        let next_preload_uri = upcoming
+            .as_ref()
+            .and_then(|list| list.first())
+            .and_then(|t| SpotifyUri::from_uri(&t.uri).ok());
 
         let accent = if let Some(ref url) = track.cover_url {
             self.accent_for_url(url).await
@@ -372,6 +398,13 @@ impl NativeAudioPlayer {
             return Err("Motor de audio no inicializado.".to_string());
         };
         eng.player.load(uri, true, 0);
+        if let Some(next_uri) = next_preload_uri {
+            eng.player.preload(next_uri);
+        }
+        drop(guard);
+        if let Some(ref handle) = *self.app_handle.lock().await {
+            let _ = handle.emit("playback-updated", ());
+        }
         Ok(())
     }
 
