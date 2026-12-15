@@ -158,6 +158,21 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
     }
   }, [selectedPlaylistId]);
 
+  // Sonora-style proactive prefetch: warm the first 2 tracks when opening a playlist or receiving search results
+  useEffect(() => {
+    if (selectedPlaylist && selectedPlaylist.tracks.length > 0) {
+      const ids = selectedPlaylist.tracks.slice(0, 2).map((t) => t.id).filter(Boolean);
+      if (ids.length > 0) void api.ytmPrefetch(ids).catch(() => {});
+    }
+  }, [selectedPlaylist?.id]);
+
+  useEffect(() => {
+    if (tracks.length > 0) {
+      const ids = tracks.slice(0, 2).map((t) => t.id).filter(Boolean);
+      if (ids.length > 0) void api.ytmPrefetch(ids).catch(() => {});
+    }
+  }, [tracks]);
+
   useEffect(() => {
     if (externalQuery) setQuery(externalQuery);
   }, [externalQuery]);

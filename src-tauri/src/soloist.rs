@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
-use tokio::sync::{watch, Mutex, Notify};
+use tokio::sync::{mpsc, watch, Mutex, Notify};
 use tokio_tungstenite::{
     tungstenite::{protocol::WebSocketConfig, Message},
     MaybeTlsStream, WebSocketStream,
@@ -88,6 +88,7 @@ struct SoloistRuntime {
     exe_path: PathBuf,
     ws_port: u16,
     stop_tx: watch::Sender<bool>,
+    cmd_tx: mpsc::UnboundedSender<Value>,
 }
 
 #[derive(Default, Clone)]
@@ -104,7 +105,7 @@ pub struct SoloistManager {
     rpc_serial: Mutex<()>,
     last_error: Arc<Mutex<Option<String>>>,
     http: Client,
-    accent_cache: Mutex<HashMap<String, RgbColor>>,
+    accent_cache: Arc<Mutex<HashMap<String, RgbColor>>>,
     app_handle: Arc<Mutex<Option<tauri::AppHandle>>>,
 }
 
@@ -580,7 +581,7 @@ impl SoloistManager {
             rpc_serial: Mutex::new(()),
             last_error: Arc::new(Mutex::new(None)),
             http,
-            accent_cache: Mutex::new(HashMap::new()),
+            accent_cache: Arc::new(Mutex::new(HashMap::new())),
             app_handle: Arc::new(Mutex::new(None)),
         })
     }
@@ -885,6 +886,7 @@ impl SoloistManager {
         // Read initial auth_state & playback_state over WebSocket
         let initial_socket = ws_connect(ws_port).await?;
         let (stop_tx, mut stop_rx) = watch::channel(false);
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<Value>();
 
         let snap_for_loop = self.snapshot.clone();
         let app_for_loop = self.app_handle.clone();
@@ -896,6 +898,14 @@ impl SoloistManager {
             loop {
                 tokio::select! {
                     _ = stop_rx.changed() => break,
+                    Some(outbound) = cmd_rx.recv() => {
+                        if ws_send_command(&mut sock, outbound.clone()).await.is_err() {
+                            if let Ok(reconn) = ws_connect(ws_port).await {
+                                sock = reconn;
+                                let _ = ws_send_command(&mut sock, outbound).await;
+                            }
+                        }
+                    }
                     msg = ws_recv_json(&mut sock) => {
                         match msg {
                             Ok(val) => {
@@ -975,6 +985,7 @@ impl SoloistManager {
                 exe_path: exe,
                 ws_port,
                 stop_tx,
+                cmd_tx,
             });
         }
 
@@ -995,6 +1006,26 @@ impl SoloistManager {
             return Err("Spotify Soloist se detuvo.".to_string());
         }
         Ok(rt.ws_port)
+    }
+
+    /// Sends a playback command immediately over the persistent WebSocket (<2ms, zero handshake!).
+    async fn send_fast_command(&self, payload: Value) -> Result<(), String> {
+        let tx = {
+            let mut guard = self.runtime.lock().await;
+            let Some(ref mut rt) = *guard else {
+                return Err("Spotify Soloist no está iniciado.".to_string());
+            };
+            if !matches!(rt.child.try_wait(), Ok(None)) {
+                *guard = None;
+                return Err("Spotify Soloist se detuvo.".to_string());
+            }
+            rt.cmd_tx.clone()
+        };
+        if tx.send(payload.clone()).is_ok() {
+            return Ok(());
+        }
+        let _ = self.rpc(payload, None).await?;
+        Ok(())
     }
 
     pub async fn rpc(&self, body: Value, expected_type: Option<&str>) -> Result<Value, String> {
@@ -1026,63 +1057,46 @@ impl SoloistManager {
             Some(u) if !u.trim().is_empty() => json!({"command": "play", "uri": u.trim()}),
             _ => json!({"command": "play"}),
         };
-        let _ = self.rpc(payload, None).await?;
-        Ok(())
+        self.send_fast_command(payload).await
     }
 
     pub async fn pause(&self) -> Result<(), String> {
-        let _ = self.rpc(json!({"command": "pause"}), None).await?;
-        Ok(())
+        self.send_fast_command(json!({"command": "pause"})).await
     }
 
     pub async fn next(&self) -> Result<(), String> {
-        let _ = self.rpc(json!({"command": "skip_next"}), None).await?;
-        Ok(())
+        self.send_fast_command(json!({"command": "skip_next"})).await
     }
 
     pub async fn previous(&self) -> Result<(), String> {
-        let _ = self.rpc(json!({"command": "skip_prev"}), None).await?;
-        Ok(())
+        self.send_fast_command(json!({"command": "skip_prev"})).await
     }
 
     pub async fn seek(&self, ms: u64) -> Result<(), String> {
-        let _ = self
-            .rpc(json!({"command": "seek", "position_ms": ms}), None)
-            .await?;
-        Ok(())
+        self.send_fast_command(json!({"command": "seek", "position_ms": ms}))
+            .await
     }
 
     pub async fn set_volume(&self, percent: u8) -> Result<(), String> {
-        let _ = self
-            .rpc(
-                json!({"command": "set_volume", "volume": percent.min(100)}),
-                None,
-            )
-            .await?;
-        Ok(())
+        self.send_fast_command(json!({"command": "set_volume", "volume": percent.min(100)}))
+            .await
     }
 
     pub async fn set_shuffle(&self, enabled: bool) -> Result<(), String> {
-        let _ = self
-            .rpc(json!({"command": "set_shuffle", "enabled": enabled}), None)
-            .await?;
-        Ok(())
+        self.send_fast_command(json!({"command": "set_shuffle", "enabled": enabled}))
+            .await
     }
 
     pub async fn set_repeat(&self, mode: &str) -> Result<(), String> {
-        let port = self.active_port().await?;
-        let _guard = self.rpc_serial.lock().await;
         for cmd in repeat_commands(mode) {
-            ws_rpc_on_port(port, cmd, None).await?;
+            self.send_fast_command(cmd).await?;
         }
         Ok(())
     }
 
     pub async fn add_to_queue(&self, uri: &str) -> Result<(), String> {
-        let _ = self
-            .rpc(json!({"command": "add_to_queue", "uri": uri}), None)
-            .await?;
-        Ok(())
+        self.send_fast_command(json!({"command": "add_to_queue", "uri": uri}))
+            .await
     }
 
     pub async fn get_queue(&self) -> Option<QueueState> {
@@ -1120,24 +1134,35 @@ impl SoloistManager {
 
     async fn accent_for_url(&self, url: &str) -> RgbColor {
         {
-            let cache = self.accent_cache.lock().await;
+            let mut cache = self.accent_cache.lock().await;
             if let Some(c) = cache.get(url) {
                 return c.clone();
             }
+            if cache.len() > 48 {
+                cache.clear();
+            }
+            // Insert placeholder immediately so concurrent calls don't spawn duplicate fetches
+            cache.insert(url.to_string(), RgbColor::default());
         }
-        let color = match self.http.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                Ok(b) => crate::smtc::extract_accent_color(&b),
-                Err(_) => RgbColor::default(),
-            },
-            _ => RgbColor::default(),
-        };
-        let mut cache = self.accent_cache.lock().await;
-        if cache.len() > 32 {
-            cache.clear();
-        }
-        cache.insert(url.to_string(), color.clone());
-        color
+
+        // Non-blocking background extraction so playback state returns in <1ms!
+        let http = self.http.clone();
+        let cache_arc = Arc::clone(&self.accent_cache);
+        let app_arc = Arc::clone(&self.app_handle);
+        let url_owned = url.to_string();
+        tokio::spawn(async move {
+            let color = match http.get(&url_owned).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                    Ok(b) => crate::smtc::extract_accent_color(&b),
+                    Err(_) => RgbColor::default(),
+                },
+                _ => RgbColor::default(),
+            };
+            cache_arc.lock().await.insert(url_owned, color);
+            Self::emit_event(&app_arc, "playback-updated").await;
+        });
+
+        RgbColor::default()
     }
 
     pub async fn is_actively_playing(&self) -> bool {

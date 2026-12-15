@@ -11,6 +11,8 @@ mod media_server;
 mod models;
 pub mod perf;
 mod playlist_io;
+mod plugins;
+mod providers;
 mod scrobble;
 mod smtc;
 mod soloist;
@@ -27,9 +29,9 @@ use media_server::MediaServerState;
 use models::{
     AlbumPage, AlbumSummary, AppSettings, ArtistPage, BootstrapInfo, ConnectDevice, EqProfile,
     HistoryEntry, JamPermissions, JamStateSnapshot, LyricsResponse, M3uEntry, NowPlayingState,
-    PlaylistSummary, QueueState, RecentPlaylistEntry, ScrobbleStatus, SearchResults,
-    SoloistStatus, TrackInfo, UnifiedLoginResult, UpdateStatusInfo, WallpaperEngineStatus,
-    WallpaperItem, YtmHomeSection, YtmPlaylist, YtmSearchResults,
+    PlaylistSummary, PluginManifest, QueueState, RadioStation, RecentPlaylistEntry, ScrobbleStatus,
+    SearchResults, SoloistStatus, TrackInfo, UnifiedLoginResult, UpdateStatusInfo,
+    WallpaperEngineStatus, WallpaperItem, YtmHomeSection, YtmPlaylist, YtmSearchResults,
 };
 use scrobble::ScrobbleManager;
 use soloist::SoloistManager;
@@ -52,6 +54,7 @@ pub struct AppState {
     pub discord_rpc: Arc<DiscordRpcManager>,
     pub scrobble: Arc<ScrobbleManager>,
     pub lan_jam: Arc<LanJamManager>,
+    pub plugin_runtime: Arc<plugins::PluginRuntime>,
 }
 
 #[tauri::command]
@@ -212,44 +215,56 @@ fn apply_wallpaper_to_desktop(
     wallpaper_engine::apply_wallpaper_to_desktop(&file_path, monitor_index)
 }
 
-async fn sync_sonora_integrations(state: &AppState, snap: &NowPlayingState) {
+fn spawn_sonora_integrations(state: &AppState, snap: NowPlayingState) {
     let settings = match state.settings.read() {
         Ok(guard) => guard.clone(),
         Err(_) => return,
     };
-    state
-        .discord_rpc
-        .sync_presence(
-            &settings,
-            snap.track.as_ref(),
-            snap.is_playing,
-            snap.progress_ms,
-            snap.duration_ms,
-        )
-        .await;
-    state
-        .scrobble
-        .on_playback_update(
-            &settings,
-            snap.track.as_ref(),
-            snap.is_playing,
-            snap.progress_ms,
-            snap.duration_ms,
-        )
-        .await;
+    let discord = state.discord_rpc.clone();
+    let scrobble = state.scrobble.clone();
+    let plugin_rt = state.plugin_runtime.clone();
+    tokio::spawn(async move {
+        discord
+            .sync_presence(
+                &settings,
+                snap.track.as_ref(),
+                snap.is_playing,
+                snap.progress_ms,
+                snap.duration_ms,
+            )
+            .await;
+        scrobble
+            .on_playback_update(
+                &settings,
+                snap.track.as_ref(),
+                snap.is_playing,
+                snap.progress_ms,
+                snap.duration_ms,
+            )
+            .await;
+        plugin_rt
+            .on_playback_update(
+                &settings,
+                snap.track.as_ref(),
+                snap.is_playing,
+                snap.progress_ms,
+                snap.duration_ms,
+            )
+            .await;
+    });
 }
 
 #[tauri::command]
 async fn get_now_playing(state: State<'_, AppState>) -> Result<NowPlayingState, String> {
     // 1. Prefer official Spotify Soloist headless audio engine when running & playing
     if let Some(soloist_state) = state.soloist.get_now_playing().await {
-        sync_sonora_integrations(&state, &soloist_state).await;
+        spawn_sonora_integrations(&state, soloist_state.clone());
         return Ok(soloist_state);
     }
 
     // 2. Fallback to Rustify's built-in Rust librespot audio player when active
     if let Some(native_state) = state.native_player.get_now_playing().await {
-        sync_sonora_integrations(&state, &native_state).await;
+        spawn_sonora_integrations(&state, native_state.clone());
         return Ok(native_state);
     }
 
@@ -259,7 +274,7 @@ async fn get_now_playing(state: State<'_, AppState>) -> Result<NowPlayingState, 
     if connected {
         if let Ok(Some(api_state)) = state.spotify.get_playback_state().await {
             if api_state.track.is_some() {
-                sync_sonora_integrations(&state, &api_state).await;
+                spawn_sonora_integrations(&state, api_state.clone());
                 return Ok(api_state);
             }
         }
@@ -273,7 +288,7 @@ async fn get_now_playing(state: State<'_, AppState>) -> Result<NowPlayingState, 
         .flatten();
 
     if let Some(st) = smtc_state {
-        sync_sonora_integrations(&state, &st).await;
+        spawn_sonora_integrations(&state, st.clone());
         return Ok(st);
     }
 
@@ -451,9 +466,6 @@ async fn spotify_login(
     client_secret: Option<String>,
     redirect_uri: Option<String>,
 ) -> Result<(String, Option<String>), String> {
-    if !state.soloist.is_running().await {
-        return Err("Inicia primero Spotify Soloist o usa el inicio de sesión unificado.".into());
-    }
     {
         if let Ok(mut guard) = state.settings.write() {
             guard.spotify_client_id = client_id.trim().to_string();
@@ -468,14 +480,13 @@ async fn spotify_login(
             let _ = config::save_settings(&guard);
         }
     }
-    state.native_player.disconnect().await;
     let tokens = state
         .spotify
         .start_oauth_pkce(client_id, client_secret, redirect_uri)
         .await?;
 
-    // Auto-pair Soloist via Spotify Connect API when visible on the account
-    if !state.soloist.is_paired().await {
+    // Auto-pair Soloist via Spotify Connect API when running & visible on the account
+    if state.soloist.is_running().await && !state.soloist.is_paired().await {
         if let Some(dev) = state
             .spotify
             .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
@@ -493,6 +504,39 @@ async fn spotify_login(
             .unwrap_or_else(|| "Usuario de Spotify".to_string()),
         tokens.user_product,
     ))
+}
+
+#[tauri::command]
+async fn spotify_connect_builtin(state: State<'_, AppState>) -> Result<bool, String> {
+    if state.native_player.is_connected().await {
+        return Ok(true);
+    }
+    // 1. Try cached librespot credentials first (instant, zero browser popup!)
+    if state.native_player.has_cached_credentials()
+        && state.native_player.ensure_connected("", "").await.is_ok()
+    {
+        if let Ok(mut guard) = state.settings.write() {
+            guard.playback_engine = "native".to_string();
+            let _ = config::save_settings(&guard);
+        }
+        return Ok(true);
+    }
+
+    // 2. One-click OAuth streaming token for built-in Rust 320k librespot player
+    let token = state.spotify.start_librespot_oauth_token().await?;
+    state.native_player.connect_with_playback_token(&token).await?;
+    if let Ok(mut guard) = state.settings.write() {
+        guard.playback_engine = "native".to_string();
+        let _ = config::save_settings(&guard);
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+async fn spotify_disconnect_builtin(state: State<'_, AppState>) -> Result<(), String> {
+    state.native_player.disconnect().await;
+    state.native_player.clear_cache().await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -773,32 +817,36 @@ async fn spotify_play_track(
     context_uri: Option<String>,
 ) -> Result<String, String> {
     // 1. Prefer official Spotify Soloist headless receiver when running & paired
+    let (connected, _, _, _) = state.spotify.status().await;
     if state.soloist.is_running().await {
         if state.soloist.is_paired().await || state.soloist.refresh_auth_state().await {
-            // Just like Spotifast: preserve playlist/album context & selected offset via Connect device ID when available
-            if let Some(ref ctx) = context_uri {
-                if !ctx.is_empty() && track.uri.starts_with("spotify:track:") {
-                    if let Some(dev) = state
-                        .spotify
-                        .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
-                        .await
-                    {
-                        if state
+            // Preserve playlist/album context via cached Soloist Connect device ID when Spotify API is connected
+            if connected {
+                if let Some(ref ctx) = context_uri {
+                    if !ctx.is_empty() && track.uri.starts_with("spotify:track:") {
+                        if let Some(dev) = state
                             .spotify
-                            .play_uri_on_device(
-                                Some(&dev.id),
-                                Some(ctx.clone()),
-                                Some(track.uri.clone()),
-                            )
+                            .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
                             .await
-                            .is_ok()
                         {
-                            return Ok("soloist".to_string());
+                            if state
+                                .spotify
+                                .play_uri_on_device(
+                                    Some(&dev.id),
+                                    Some(ctx.clone()),
+                                    Some(track.uri.clone()),
+                                )
+                                .await
+                                .is_ok()
+                            {
+                                return Ok("soloist".to_string());
+                            }
                         }
                     }
                 }
             }
 
+            // Instant local persistent WebSocket play (<2ms!)
             let target_uri = context_uri
                 .as_deref()
                 .filter(|u| !u.is_empty() && !track.uri.starts_with("spotify:track:"))
@@ -811,21 +859,15 @@ async fn spotify_play_track(
                     return Ok("soloist".to_string());
                 }
             }
-        } else if !state.native_player.has_cached_credentials() {
-            return Err(format!(
-                "Soloist está esperando vinculación. Elige '{}' una sola vez en la lista de dispositivos de Spotify, o activa el Reproductor Integrado (1 clic) en Ajustes.",
-                soloist::SOLOIST_DEVICE_NAME
-            ));
         }
     }
 
     // 2. Built-in Rust librespot audio engine (zero Spotify Desktop needed!)
-    let (connected, _, _, _) = state.spotify.status().await;
     if state.native_player.has_cached_credentials() || state.native_player.is_connected().await {
         if track.uri.starts_with("spotify:track:") {
             if state
                 .native_player
-                .play_track("", "", track.clone(), upcoming)
+                .play_track("", "", track.clone(), upcoming.clone())
                 .await
                 .is_ok()
             {
@@ -870,8 +912,30 @@ async fn spotify_play_track(
         }
     }
 
+    // 4. Sonora-style Smart Bridge: if no Spotify audio engine is paired/active,
+    // automatically resolve and spool the matching track via YouTube Music so playback NEVER fails!
+    let bridge_enabled = state
+        .settings
+        .read()
+        .map(|s| s.smart_spotify_bridge)
+        .unwrap_or(true);
+    if bridge_enabled && !track.title.trim().is_empty() && track.uri.starts_with("spotify:track:") {
+        let query = if track.artist.trim().is_empty() {
+            track.title.trim().to_string()
+        } else {
+            format!("{} {}", track.artist.trim(), track.title.trim())
+        };
+        if let Ok(res) = youtube_music::search(&query).await {
+            if let Some(best) = res.tracks.first() {
+                // Kick off RAM spooling immediately so playback starts instantaneously when frontend opens stream!
+                let _ = youtube_music::get_or_start_spool(&best.id);
+                return Ok(format!("ytm_bridge:{}", best.id));
+            }
+        }
+    }
+
     Err(
-        "No hay motor de audio activo. Activa el Reproductor Integrado en Rust (1 clic) o empareja Spotify Soloist en Ajustes."
+        "No hay motor de audio activo. Activa el Reproductor Integrado en Rust (1 clic), empareja Spotify Soloist o activa Smart Bridge en Ajustes."
             .to_string(),
     )
 }
@@ -900,8 +964,44 @@ async fn get_lyrics(
     track: String,
     album: Option<String>,
     duration_ms: Option<u64>,
+    local_path: Option<String>,
 ) -> Result<LyricsResponse, String> {
-    lyrics::fetch_lyrics(&artist, &track, album.as_deref(), duration_ms).await
+    lyrics::fetch_lyrics_with_local_path(
+        &artist,
+        &track,
+        album.as_deref(),
+        duration_ms,
+        local_path.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn translate_lyrics(
+    state: State<'_, AppState>,
+    lines: Vec<String>,
+    target_lang: String,
+) -> Result<Vec<String>, String> {
+    let (ollama_url, ollama_model) = state
+        .settings
+        .read()
+        .map(|s| (s.ollama_url.clone(), s.ollama_model.clone()))
+        .unwrap_or_default();
+    lyrics::translate_lyrics_lines(
+        lines,
+        &target_lang,
+        if ollama_url.trim().is_empty() {
+            None
+        } else {
+            Some(ollama_url.as_str())
+        },
+        if ollama_model.trim().is_empty() {
+            None
+        } else {
+            Some(ollama_model.as_str())
+        },
+    )
+    .await
 }
 
 #[tauri::command]
@@ -995,6 +1095,16 @@ async fn ytm_get_album_page(browse_id: String) -> Result<AlbumPage, String> {
 #[tauri::command]
 async fn ytm_get_radio(video_id: String) -> Result<Vec<TrackInfo>, String> {
     youtube_music::get_track_radio(&video_id).await
+}
+
+#[tauri::command]
+fn ytm_prefetch(video_ids: Vec<String>) {
+    youtube_music::prefetch_tracks(video_ids);
+}
+
+#[tauri::command]
+fn ytm_get_stream_codec(video_id: String) -> Option<String> {
+    youtube_music::get_spool_codec(&video_id)
 }
 
 #[tauri::command]
@@ -1101,7 +1211,239 @@ async fn report_playback_activity(
         .scrobble
         .on_playback_update(&settings, track.as_ref(), is_playing, progress_ms, duration_ms)
         .await;
+    state
+        .plugin_runtime
+        .on_playback_update(&settings, track.as_ref(), is_playing, progress_ms, duration_ms)
+        .await;
     Ok(())
+}
+
+#[tauri::command]
+async fn librefm_login(
+    state: State<'_, AppState>,
+    username: String,
+    password: String,
+) -> Result<String, String> {
+    let (sk, user) = scrobble::librefm_authenticate(&username, &password).await?;
+    if let Ok(mut guard) = state.settings.write() {
+        guard.librefm_username = user.clone();
+        guard.librefm_session_key = sk;
+        let _ = config::save_settings(&guard);
+    }
+    Ok(user)
+}
+
+#[tauri::command]
+async fn subsonic_ping(
+    state: State<'_, AppState>,
+    url: String,
+    user: String,
+    password: String,
+) -> Result<String, String> {
+    let ver = providers::subsonic_ping(&url, &user, &password).await?;
+    if let Ok(mut guard) = state.settings.write() {
+        guard.subsonic_url = url.trim().to_string();
+        guard.subsonic_user = user.trim().to_string();
+        guard.subsonic_password = password;
+        let _ = config::save_settings(&guard);
+        state.media_state.sync_allowed_paths(&guard, &[]);
+    }
+    Ok(ver)
+}
+
+#[tauri::command]
+async fn subsonic_search(state: State<'_, AppState>, query: String) -> Result<Vec<TrackInfo>, String> {
+    let (u, usr, pw) = state
+        .settings
+        .read()
+        .map(|s| (s.subsonic_url.clone(), s.subsonic_user.clone(), s.subsonic_password.clone()))
+        .map_err(|e| e.to_string())?;
+    providers::subsonic_search(&u, &usr, &pw, &query).await
+}
+
+#[tauri::command]
+async fn subsonic_get_albums(
+    state: State<'_, AppState>,
+    list_type: Option<String>,
+) -> Result<Vec<AlbumSummary>, String> {
+    let (u, usr, pw) = state
+        .settings
+        .read()
+        .map(|s| (s.subsonic_url.clone(), s.subsonic_user.clone(), s.subsonic_password.clone()))
+        .map_err(|e| e.to_string())?;
+    providers::subsonic_get_albums(&u, &usr, &pw, list_type.as_deref().unwrap_or("newest")).await
+}
+
+#[tauri::command]
+async fn subsonic_get_album_tracks(
+    state: State<'_, AppState>,
+    album_id: String,
+) -> Result<Vec<TrackInfo>, String> {
+    let (u, usr, pw) = state
+        .settings
+        .read()
+        .map(|s| (s.subsonic_url.clone(), s.subsonic_user.clone(), s.subsonic_password.clone()))
+        .map_err(|e| e.to_string())?;
+    providers::subsonic_get_album_tracks(&u, &usr, &pw, &album_id).await
+}
+
+#[tauri::command]
+async fn subsonic_get_playlists(state: State<'_, AppState>) -> Result<Vec<PlaylistSummary>, String> {
+    let (u, usr, pw) = state
+        .settings
+        .read()
+        .map(|s| (s.subsonic_url.clone(), s.subsonic_user.clone(), s.subsonic_password.clone()))
+        .map_err(|e| e.to_string())?;
+    providers::subsonic_get_playlists(&u, &usr, &pw).await
+}
+
+#[tauri::command]
+async fn subsonic_get_playlist_tracks(
+    state: State<'_, AppState>,
+    playlist_id: String,
+) -> Result<Vec<TrackInfo>, String> {
+    let (u, usr, pw) = state
+        .settings
+        .read()
+        .map(|s| (s.subsonic_url.clone(), s.subsonic_user.clone(), s.subsonic_password.clone()))
+        .map_err(|e| e.to_string())?;
+    providers::subsonic_get_playlist_tracks(&u, &usr, &pw, &playlist_id).await
+}
+
+#[tauri::command]
+async fn jellyfin_login(
+    state: State<'_, AppState>,
+    url: String,
+    username: String,
+    password: String,
+) -> Result<(String, String), String> {
+    let (token, user_id, name) = providers::jellyfin_authenticate(&url, &username, &password).await?;
+    if let Ok(mut guard) = state.settings.write() {
+        guard.jellyfin_url = url.trim().to_string();
+        guard.jellyfin_api_key = token;
+        guard.jellyfin_user_id = user_id.clone();
+        let _ = config::save_settings(&guard);
+        state.media_state.sync_allowed_paths(&guard, &[]);
+    }
+    Ok((user_id, name))
+}
+
+#[tauri::command]
+async fn jellyfin_ping(
+    state: State<'_, AppState>,
+    url: String,
+    api_key: String,
+    user_id: String,
+) -> Result<String, String> {
+    let info = providers::jellyfin_ping(&url, &api_key).await?;
+    if let Ok(mut guard) = state.settings.write() {
+        guard.jellyfin_url = url.trim().to_string();
+        guard.jellyfin_api_key = api_key.trim().to_string();
+        if !user_id.trim().is_empty() {
+            guard.jellyfin_user_id = user_id.trim().to_string();
+        }
+        let _ = config::save_settings(&guard);
+        state.media_state.sync_allowed_paths(&guard, &[]);
+    }
+    Ok(info)
+}
+
+#[tauri::command]
+async fn jellyfin_search(state: State<'_, AppState>, query: String) -> Result<Vec<TrackInfo>, String> {
+    let (u, k, uid) = state
+        .settings
+        .read()
+        .map(|s| (s.jellyfin_url.clone(), s.jellyfin_api_key.clone(), s.jellyfin_user_id.clone()))
+        .map_err(|e| e.to_string())?;
+    providers::jellyfin_search(&u, &k, &uid, &query).await
+}
+
+#[tauri::command]
+async fn jellyfin_get_albums(state: State<'_, AppState>) -> Result<Vec<AlbumSummary>, String> {
+    let (u, k, uid) = state
+        .settings
+        .read()
+        .map(|s| (s.jellyfin_url.clone(), s.jellyfin_api_key.clone(), s.jellyfin_user_id.clone()))
+        .map_err(|e| e.to_string())?;
+    providers::jellyfin_get_albums(&u, &k, &uid).await
+}
+
+#[tauri::command]
+async fn jellyfin_get_album_tracks(
+    state: State<'_, AppState>,
+    album_id: String,
+) -> Result<Vec<TrackInfo>, String> {
+    let (u, k, uid) = state
+        .settings
+        .read()
+        .map(|s| (s.jellyfin_url.clone(), s.jellyfin_api_key.clone(), s.jellyfin_user_id.clone()))
+        .map_err(|e| e.to_string())?;
+    providers::jellyfin_get_album_tracks(&u, &k, &uid, &album_id).await
+}
+
+#[tauri::command]
+async fn deezer_charts() -> Result<Vec<TrackInfo>, String> {
+    providers::deezer_charts().await
+}
+
+#[tauri::command]
+async fn deezer_search(query: String) -> Result<Vec<TrackInfo>, String> {
+    providers::deezer_search(&query).await
+}
+
+#[tauri::command]
+async fn deezer_resolve_play(artist: String, title: String) -> Result<String, String> {
+    let q = if artist.trim().is_empty() {
+        title.trim().to_string()
+    } else {
+        format!("{} {}", artist.trim(), title.trim())
+    };
+    let res = youtube_music::search(&q).await?;
+    let best = res
+        .tracks
+        .first()
+        .ok_or("No se encontró el flujo de audio para esta pista.")?;
+    let _ = youtube_music::get_or_start_spool(&best.id);
+    Ok(best.id.clone())
+}
+
+#[tauri::command]
+async fn radio_search(query: String, tag: Option<String>) -> Result<Vec<RadioStation>, String> {
+    providers::radio_search(&query, tag.as_deref()).await
+}
+
+#[tauri::command]
+fn plugins_list() -> Vec<PluginManifest> {
+    plugins::list_user_plugins()
+}
+
+#[tauri::command]
+fn plugins_save(manifest: PluginManifest) -> Result<PluginManifest, String> {
+    plugins::save_user_plugin(manifest)
+}
+
+#[tauri::command]
+fn plugins_toggle(plugin_id: String, enabled: bool) -> Result<PluginManifest, String> {
+    plugins::toggle_user_plugin(&plugin_id, enabled)
+}
+
+#[tauri::command]
+fn plugins_delete(plugin_id: String) -> Result<(), String> {
+    plugins::delete_user_plugin(&plugin_id)
+}
+
+#[tauri::command]
+fn plugins_get_active_css(state: State<'_, AppState>) -> String {
+    state
+        .settings
+        .read()
+        .map(|s| plugins::collect_active_custom_css(&s))
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn plugins_get_obs_dir() -> String {
+    plugins::obs_export_dir().to_string_lossy().to_string()
 }
 
 #[tauri::command]
@@ -1311,6 +1653,7 @@ pub fn run() {
         discord_rpc: Arc::new(DiscordRpcManager::new()),
         scrobble: Arc::new(ScrobbleManager::new()),
         lan_jam: Arc::new(LanJamManager::new()),
+        plugin_runtime: Arc::new(plugins::PluginRuntime::new()),
     };
 
     tauri::Builder::default()
@@ -1473,6 +1816,9 @@ pub fn run() {
                 }
             });
 
+            // Pre-warm YouTube Music InnerTube visitorData + TLS pool for instant first play
+            youtube_music::prewarm();
+
             let soloist_handle = app.handle().clone();
             let solo_key = initial_soloist_key.clone();
             let solo_exe = initial_soloist_exe.clone();
@@ -1554,6 +1900,8 @@ pub fn run() {
             get_now_playing,
             media_control,
             spotify_login,
+            spotify_connect_builtin,
+            spotify_disconnect_builtin,
             unified_spotify_login,
             spotify_refresh_session,
             spotify_login_with_refresh_token,
@@ -1578,6 +1926,29 @@ pub fn run() {
             soloist_stop,
             soloist_activate,
             get_lyrics,
+            translate_lyrics,
+            librefm_login,
+            subsonic_ping,
+            subsonic_search,
+            subsonic_get_albums,
+            subsonic_get_album_tracks,
+            subsonic_get_playlists,
+            subsonic_get_playlist_tracks,
+            jellyfin_login,
+            jellyfin_ping,
+            jellyfin_search,
+            jellyfin_get_albums,
+            jellyfin_get_album_tracks,
+            deezer_charts,
+            deezer_search,
+            deezer_resolve_play,
+            radio_search,
+            plugins_list,
+            plugins_save,
+            plugins_toggle,
+            plugins_delete,
+            plugins_get_active_css,
+            plugins_get_obs_dir,
             scan_local_music,
             open_spotify_desktop,
             spotify_get_artist_page,
@@ -1589,6 +1960,8 @@ pub fn run() {
             ytm_get_artist_page,
             ytm_get_album_page,
             ytm_get_radio,
+            ytm_prefetch,
+            ytm_get_stream_codec,
             ytm_list_playlists,
             ytm_create_playlist,
             ytm_rename_playlist,

@@ -814,16 +814,189 @@ async fn fetch_kugou(
     })
 }
 
+pub fn try_load_local_lrc(local_audio_path: &str, artist: &str, track: &str) -> Option<LyricsResponse> {
+    let audio_path = std::path::Path::new(local_audio_path.trim());
+    let lrc_path = audio_path.with_extension("lrc");
+    let raw = fs::read_to_string(&lrc_path).ok()?;
+    let mut lines = parse_lrc(&raw);
+    if lines.is_empty() {
+        return None;
+    }
+    attach_romanizations(&mut lines);
+    let word_synced = lines.iter().any(|l| !l.words.is_empty());
+    Some(LyricsResponse {
+        track_name: track.to_string(),
+        artist_name: artist.to_string(),
+        synced: true,
+        word_synced,
+        instrumental: false,
+        lines,
+        plain_lyrics: None,
+        source: "Local .lrc".to_string(),
+    })
+}
+
+pub async fn translate_lyrics_lines(
+    lines: Vec<String>,
+    target_lang: &str,
+    ollama_url: Option<&str>,
+    ollama_model: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let lang = target_lang.trim();
+    if lang.is_empty() || lines.is_empty() {
+        return Ok(lines);
+    }
+
+    // Check translation disk cache first
+    let mut hasher = Sha256::new();
+    hasher.update(b"tr_v1::");
+    hasher.update(lang.as_bytes());
+    for l in &lines {
+        hasher.update(l.as_bytes());
+        hasher.update(b"\n");
+    }
+    let key = format!("{:x}", hasher.finalize());
+    let cache_path = config::lyrics_cache_dir().join(format!("tr_{}.json", &key[..24]));
+    if let Ok(raw) = fs::read_to_string(&cache_path) {
+        if let Ok(cached) = serde_json::from_str::<Vec<String>>(&raw) {
+            if cached.len() == lines.len() {
+                return Ok(cached);
+            }
+        }
+    }
+
+    let client = lyrics_client();
+
+    // 1. Optional local Ollama translation (Sonora AI translation)
+    if let Some(base) = ollama_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let model = ollama_model
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("llama3.2");
+        let joined = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| format!("{}|{}", i, l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let prompt = format!(
+            "Translate each numbered song lyric line into language code '{}'. Preserve exact numbering 'N|translated line', keep the exact same number of lines, no explanations:\n{}",
+            lang, joined
+        );
+        let endpoint = format!("{}/api/generate", base.trim_end_matches('/'));
+        if let Ok(resp) = client
+            .post(&endpoint)
+            .json(&serde_json::json!({
+                "model": model,
+                "prompt": prompt,
+                "stream": false
+            }))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.json::<Value>().await {
+                    if let Some(txt) = body.get("response").and_then(|v| v.as_str()) {
+                        let mut out = vec![String::new(); lines.len()];
+                        let mut matched = 0usize;
+                        for raw_line in txt.lines() {
+                            if let Some((idx_s, tr_s)) = raw_line.split_once('|') {
+                                if let Ok(idx) = idx_s.trim().parse::<usize>() {
+                                    if idx < out.len() {
+                                        out[idx] = tr_s.trim().to_string();
+                                        matched += 1;
+                                    }
+                                }
+                            }
+                        }
+                        if matched >= lines.len() / 2 {
+                            for (i, item) in out.iter_mut().enumerate() {
+                                if item.is_empty() {
+                                    *item = lines[i].clone();
+                                }
+                            }
+                            if let Ok(js) = serde_json::to_string(&out) {
+                                let _ = config::write_atomic(&cache_path, js.as_bytes());
+                            }
+                            return Ok(out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fast zero-config batched translation via Google Translate free endpoint
+    let mut translated: Vec<String> = Vec::with_capacity(lines.len());
+    for chunk in lines.chunks(28) {
+        let joined = chunk.join("\n");
+        let url = format!(
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={}&dt=t&q={}",
+            urlencoding::encode(lang),
+            urlencoding::encode(&joined)
+        );
+        let resp = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("No se pudo traducir la letra: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("El traductor respondió HTTP {}", resp.status()));
+        }
+        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let mut combined = String::new();
+        if let Some(segs) = body.get(0).and_then(|v| v.as_array()) {
+            for seg in segs {
+                if let Some(part) = seg.get(0).and_then(|v| v.as_str()) {
+                    combined.push_str(part);
+                }
+            }
+        }
+        let split_lines: Vec<String> = combined.lines().map(|s| s.trim().to_string()).collect();
+        for (idx, orig) in chunk.iter().enumerate() {
+            let tr = split_lines
+                .get(idx)
+                .cloned()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| orig.clone());
+            translated.push(tr);
+        }
+    }
+
+    if let Ok(js) = serde_json::to_string(&translated) {
+        let _ = config::write_atomic(&cache_path, js.as_bytes());
+    }
+    Ok(translated)
+}
+
+#[allow(dead_code)]
 pub async fn fetch_lyrics(
     artist: &str,
     track: &str,
     album: Option<&str>,
     duration_ms: Option<u64>,
 ) -> Result<LyricsResponse, String> {
+    fetch_lyrics_with_local_path(artist, track, album, duration_ms, None).await
+}
+
+pub async fn fetch_lyrics_with_local_path(
+    artist: &str,
+    track: &str,
+    album: Option<&str>,
+    duration_ms: Option<u64>,
+    local_path: Option<&str>,
+) -> Result<LyricsResponse, String> {
     let clean_artist = artist.trim();
     let clean_track = track.trim();
     if clean_track.is_empty() {
         return Err("No hay canción reproduciéndose.".to_string());
+    }
+
+    // 0. Check external sidecar `.lrc` file next to local audio files (Sonora feature!)
+    if let Some(lp) = local_path.filter(|s| !s.trim().is_empty()) {
+        if let Some(local_lrc) = try_load_local_lrc(lp, clean_artist, clean_track) {
+            return Ok(local_lrc);
+        }
     }
 
     let cache_path = cache_file_for(clean_artist, clean_track);

@@ -55,6 +55,7 @@ interface Props {
   soloistApiKey: string;
   soloistExePath: string;
   soloistStatus: SoloistStatus | null;
+  builtinReady?: boolean;
   weStatus?: WallpaperEngineStatus | null;
   jamActive?: boolean;
   guestMode?: boolean;
@@ -67,6 +68,8 @@ interface Props {
   onStartSoloist: (apiKey: string, exePath: string) => Promise<void>;
   onStopSoloist: () => Promise<void>;
   onActivateSoloist: () => Promise<void>;
+  onConnectBuiltin?: () => Promise<void>;
+  onDisconnectBuiltin?: () => Promise<void>;
   onOpenSpotifyDesktop: () => void;
   onOpenLoginWizard?: () => void;
   onOpenJam?: () => void;
@@ -84,6 +87,7 @@ export const SettingsView: React.FC<Props> = ({
   soloistApiKey,
   soloistExePath,
   soloistStatus,
+  builtinReady = false,
   weStatus,
   jamActive = false,
   guestMode = false,
@@ -96,6 +100,8 @@ export const SettingsView: React.FC<Props> = ({
   onStartSoloist,
   onStopSoloist,
   onActivateSoloist,
+  onConnectBuiltin,
+  onDisconnectBuiltin,
   onOpenSpotifyDesktop,
   onOpenLoginWizard,
   onOpenJam,
@@ -113,6 +119,7 @@ export const SettingsView: React.FC<Props> = ({
   const [inputSoloExe, setInputSoloExe] = useState(soloistExePath);
   const [busy, setBusy] = useState(false);
   const [soloBusy, setSoloBusy] = useState(false);
+  const [builtinBusy, setBuiltinBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [autostart, setAutostart] = useState(settings.open_at_login);
   const [scrobbleInfo, setScrobbleInfo] = useState<ScrobbleStatus | null>(null);
@@ -293,6 +300,69 @@ export const SettingsView: React.FC<Props> = ({
                       : "No detectado"}
                 </div>
               </div>
+            </div>
+          </div>
+
+          {/* Built-in Rust 320k librespot Player (1-click, no Spotify Desktop required) */}
+          <div className="glass-panel" style={{ marginBottom: 16 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 15 }}>
+                <Play size={16} color="var(--accent)" />
+                Reproductor Integrado en Rust (320 kbps Ogg · 1 clic)
+              </div>
+              <span
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  background: builtinReady ? "rgba(29, 185, 84, 0.18)" : "rgba(255, 255, 255, 0.08)",
+                  color: builtinReady ? "#3be477" : "var(--ink-secondary)",
+                }}
+              >
+                {builtinReady ? "Activo · 320k Gapless" : "Disponible"}
+              </span>
+            </div>
+            <p style={{ fontSize: 13, color: "var(--ink-secondary)", lineHeight: 1.55, marginBottom: 12 }}>
+              Reproduce pistas de Spotify directamente dentro de Rustify usando el motor nativo <code>librespot</code> en Rust con precarga gapless y sin necesitar Spotify Desktop ni clave Soloist (requiere Spotify Premium).
+            </p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {onConnectBuiltin && (
+                <button
+                  type="button"
+                  className={`glass-btn ${builtinReady ? "" : "primary"}`}
+                  disabled={builtinBusy}
+                  onClick={async () => {
+                    setBuiltinBusy(true);
+                    try {
+                      await onConnectBuiltin();
+                    } finally {
+                      setBuiltinBusy(false);
+                    }
+                  }}
+                >
+                  {builtinBusy ? <Loader2 size={14} className="spin" /> : <Play size={14} />}
+                  {builtinReady ? "Reconectar motor Rust 320k" : "Activar Reproductor Integrado (1 clic)"}
+                </button>
+              )}
+              {builtinReady && onDisconnectBuiltin && (
+                <button
+                  type="button"
+                  className="glass-btn"
+                  disabled={builtinBusy}
+                  onClick={async () => {
+                    setBuiltinBusy(true);
+                    try {
+                      await onDisconnectBuiltin();
+                    } finally {
+                      setBuiltinBusy(false);
+                    }
+                  }}
+                >
+                  <Square size={13} />
+                  Desconectar
+                </button>
+              )}
             </div>
           </div>
 
@@ -604,6 +674,18 @@ export const SettingsView: React.FC<Props> = ({
                   onClick={() => onUpdateSettings({ ytm_auto_radio: !settings.ytm_auto_radio })}
                 >
                   Auto-Radio YouTube Music: {settings.ytm_auto_radio ? "Activa" : "Manual"}
+                </button>
+                <button
+                  type="button"
+                  className={`glass-btn ${settings.smart_spotify_bridge !== false ? "primary" : ""}`}
+                  onClick={() =>
+                    onUpdateSettings({
+                      smart_spotify_bridge: settings.smart_spotify_bridge === false,
+                    })
+                  }
+                >
+                  Smart Bridge (Spotify → YT Music):{" "}
+                  {settings.smart_spotify_bridge !== false ? "Activo" : "Off"}
                 </button>
               </div>
             </div>

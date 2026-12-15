@@ -60,23 +60,36 @@ const SCOPES: &str = concat!(
 pub struct SpotifyClient {
     http: Client,
     tokens: Mutex<Option<SpotifyTokens>>,
-    accent_cache: Mutex<HashMap<String, RgbColor>>,
+    accent_cache: std::sync::Arc<Mutex<HashMap<String, RgbColor>>>,
     last_player_poll: Mutex<Option<Instant>>,
+    last_playback_state: Mutex<Option<(Instant, NowPlayingState)>>,
+    device_cache: Mutex<Option<(Instant, Vec<ConnectDevice>)>>,
 }
 
 impl SpotifyClient {
     pub fn with_initial_tokens(initial: Option<SpotifyTokens>) -> Self {
         let http = Client::builder()
-            .pool_max_idle_per_host(2)
-            .pool_idle_timeout(Duration::from_secs(20))
+            .pool_max_idle_per_host(6)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .tcp_nodelay(true)
             .build()
             .unwrap_or_else(|_| Client::new());
         Self {
             http,
             tokens: Mutex::new(initial),
-            accent_cache: Mutex::new(HashMap::new()),
+            accent_cache: std::sync::Arc::new(Mutex::new(HashMap::new())),
             last_player_poll: Mutex::new(None),
+            last_playback_state: Mutex::new(None),
+            device_cache: Mutex::new(None),
         }
+    }
+
+    pub async fn invalidate_playback_cache(&self) {
+        *self.last_player_poll.lock().await = None;
+    }
+
+    pub async fn invalidate_device_cache(&self) {
+        *self.device_cache.lock().await = None;
     }
 
     pub async fn status(&self) -> (bool, Option<String>, Option<String>, bool) {
@@ -630,31 +643,53 @@ impl SpotifyClient {
 
     async fn accent_for_cover_url(&self, url: &str) -> RgbColor {
         {
-            let cache = self.accent_cache.lock().await;
+            let mut cache = self.accent_cache.lock().await;
             if let Some(c) = cache.get(url) {
                 return c.clone();
             }
+            if cache.len() > 64 {
+                cache.clear();
+            }
+            cache.insert(url.to_string(), RgbColor::default());
         }
-        let color = match self.http.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                Ok(b) => crate::smtc::extract_accent_color(&b),
-                Err(_) => RgbColor::default(),
-            },
-            _ => RgbColor::default(),
-        };
-        let mut cache = self.accent_cache.lock().await;
-        if cache.len() > 64 {
-            cache.clear();
-        }
-        cache.insert(url.to_string(), color.clone());
-        color
+        let http = self.http.clone();
+        let cache_arc = std::sync::Arc::clone(&self.accent_cache);
+        let url_owned = url.to_string();
+        tokio::spawn(async move {
+            let color = match http.get(&url_owned).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                    Ok(b) => crate::smtc::extract_accent_color(&b),
+                    Err(_) => RgbColor::default(),
+                },
+                _ => RgbColor::default(),
+            };
+            cache_arc.lock().await.insert(url_owned, color);
+        });
+        RgbColor::default()
     }
 
     pub async fn get_playback_state(&self) -> Result<Option<NowPlayingState>, String> {
         {
+            let cached = self.last_playback_state.lock().await;
             let mut last = self.last_player_poll.lock().await;
             if let Some(prev) = *last {
-                if prev.elapsed() < Duration::from_secs(10) {
+                let ttl = if cached.as_ref().map(|(_, s)| s.is_playing).unwrap_or(false) {
+                    Duration::from_millis(2500)
+                } else {
+                    Duration::from_secs(5)
+                };
+                if prev.elapsed() < ttl {
+                    if let Some((ts, mut st)) = cached.clone() {
+                        if st.is_playing {
+                            let elapsed_ms = ts.elapsed().as_millis() as u64;
+                            st.progress_ms = if st.duration_ms > 0 {
+                                (st.progress_ms + elapsed_ms).min(st.duration_ms)
+                            } else {
+                                st.progress_ms + elapsed_ms
+                            };
+                        }
+                        return Ok(Some(st));
+                    }
                     return Ok(None);
                 }
             }
@@ -671,10 +706,11 @@ impl SpotifyClient {
             .map_err(|e| e.to_string())?;
 
         if resp.status().as_u16() == 204 {
+            *self.last_playback_state.lock().await = None;
             return Ok(None);
         }
         if !resp.status().is_success() {
-            return Ok(None);
+            return Ok(self.last_playback_state.lock().await.as_ref().map(|(_, s)| s.clone()));
         }
 
         let body: Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -718,7 +754,7 @@ impl SpotifyClient {
             false
         };
 
-        Ok(Some(NowPlayingState {
+        let state = NowPlayingState {
             is_playing,
             source: "spotify_api".to_string(),
             track,
@@ -731,7 +767,9 @@ impl SpotifyClient {
             device_name,
             accent_color: accent,
             smtc_app_name: None,
-        }))
+        };
+        *self.last_playback_state.lock().await = Some((Instant::now(), state.clone()));
+        Ok(Some(state))
     }
 
     async fn check_track_liked(&self, token: &str, track_id: &str) -> bool {
@@ -1064,7 +1102,7 @@ impl SpotifyClient {
             return Err("No se pudieron consultar los dispositivos Spotify Connect.".to_string());
         }
         let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-        let devices = body
+        let devices: Vec<ConnectDevice> = body
             .get("devices")
             .and_then(|v| v.as_array())
             .map(|arr| {
@@ -1095,6 +1133,7 @@ impl SpotifyClient {
                     .collect()
             })
             .unwrap_or_default();
+        *self.device_cache.lock().await = Some((Instant::now(), devices.clone()));
         Ok(devices)
     }
 
@@ -1114,12 +1153,27 @@ impl SpotifyClient {
                 resp.status()
             ));
         }
+        self.invalidate_device_cache().await;
+        self.invalidate_playback_cache().await;
         Ok(())
     }
 
     pub async fn find_device_by_name(&self, target_name: &str) -> Option<ConnectDevice> {
-        let devices = self.get_devices().await.ok()?;
         let lower = target_name.trim().to_lowercase();
+        {
+            let guard = self.device_cache.lock().await;
+            if let Some((ts, ref cached)) = *guard {
+                if ts.elapsed() < Duration::from_secs(120) {
+                    if let Some(found) = cached
+                        .iter()
+                        .find(|d| d.name.trim().to_lowercase() == lower || d.name.to_lowercase().contains(&lower))
+                    {
+                        return Some(found.clone());
+                    }
+                }
+            }
+        }
+        let devices = self.get_devices().await.ok()?;
         devices
             .into_iter()
             .find(|d| d.name.trim().to_lowercase() == lower || d.name.to_lowercase().contains(&lower))
@@ -1181,11 +1235,15 @@ impl SpotifyClient {
         }
 
         if !resp.status().is_success() {
+            if resp.status().as_u16() == 404 {
+                self.invalidate_device_cache().await;
+            }
             return Err(format!(
                 "No se pudo reproducir en Spotify Connect ({}).",
                 resp.status()
             ));
         }
+        self.invalidate_playback_cache().await;
         Ok(())
     }
 
@@ -1293,6 +1351,7 @@ impl SpotifyClient {
         if !resp.status().is_success() {
             return Err(format!("Spotify API devolvió {}", resp.status()));
         }
+        self.invalidate_playback_cache().await;
         Ok(())
     }
 

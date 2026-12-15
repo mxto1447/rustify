@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from "react";
-import { Mic2, Music2 } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Languages, Loader2, Mic2, Music2 } from "lucide-react";
+import { api } from "../api";
 import { usePlaybackProgress } from "../playbackProgressStore";
 import type { LyricsResponse, TrackInfo } from "../types";
 
@@ -8,11 +9,13 @@ interface Props {
   lyrics: LyricsResponse | null;
   loading: boolean;
   romanizationEnabled: boolean;
+  translateLang?: string;
   offsetMs: number;
   fontScale: number;
   onChangeOffset: (ms: number) => void;
   onChangeFontScale: (scale: number) => void;
   onToggleRomanization: () => void;
+  onChangeTranslateLang?: (lang: string) => void;
   onSeek: (ms: number) => void;
 }
 
@@ -21,16 +24,46 @@ export const LyricsView: React.FC<Props> = ({
   lyrics,
   loading,
   romanizationEnabled,
+  translateLang = "",
   offsetMs,
   fontScale,
   onChangeOffset,
   onChangeFontScale,
   onToggleRomanization,
+  onChangeTranslateLang,
   onSeek,
 }) => {
   const progressMs = usePlaybackProgress();
   const activeRef = useRef<HTMLDivElement | null>(null);
   const syncedMs = progressMs + offsetMs;
+  const [translatedLines, setTranslatedLines] = useState<string[] | null>(null);
+  const [translating, setTranslating] = useState(false);
+
+  useEffect(() => {
+    if (!translateLang || !lyrics?.synced || lyrics.lines.length === 0) {
+      setTranslatedLines(null);
+      return;
+    }
+    let cancelled = false;
+    setTranslating(true);
+    void api
+      .translateLyrics(
+        lyrics.lines.map((l) => l.text || ""),
+        translateLang
+      )
+      .then((res) => {
+        if (!cancelled) setTranslatedLines(res);
+      })
+      .catch(() => {
+        if (!cancelled) setTranslatedLines(null);
+      })
+      .finally(() => {
+        if (!cancelled) setTranslating(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [translateLang, lyrics?.track_name, lyrics?.artist_name, lyrics?.lines.length]);
 
   const activeIdx = (() => {
     if (!lyrics || !lyrics.synced || lyrics.lines.length === 0) return -1;
@@ -132,6 +165,25 @@ export const LyricsView: React.FC<Props> = ({
           >
             Aa / ローマ字
           </button>
+          {onChangeTranslateLang && (
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              {translating ? <Loader2 size={13} className="spin" /> : <Languages size={13} />}
+              <select
+                className="text-input"
+                value={translateLang}
+                onChange={(e) => onChangeTranslateLang(e.target.value)}
+                style={{ padding: "5px 8px", fontSize: 12, width: "auto" }}
+                title="Traducir letra en tiempo real (Google / Ollama IA)"
+              >
+                <option value="">Sin traducción</option>
+                <option value="es">Traducir → ES</option>
+                <option value="en">Traducir → EN</option>
+                <option value="pt">Traducir → PT</option>
+                <option value="fr">Traducir → FR</option>
+                <option value="ja">Traducir → JA</option>
+              </select>
+            </label>
+          )}
         </div>
       </div>
 
@@ -180,6 +232,16 @@ export const LyricsView: React.FC<Props> = ({
                 {romanizationEnabled && line.romanized && (
                   <div className="lyric-romanized">{line.romanized}</div>
                 )}
+                {translatedLines &&
+                  translatedLines[i] &&
+                  translatedLines[i].toLowerCase() !== (line.text || "").toLowerCase() && (
+                    <div
+                      className="lyric-romanized"
+                      style={{ color: "var(--accent)", opacity: isCurrent ? 0.92 : 0.62 }}
+                    >
+                      {translatedLines[i]}
+                    </div>
+                  )}
               </div>
             );
           })}

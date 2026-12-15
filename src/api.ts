@@ -14,7 +14,9 @@ import type {
   M3uEntry,
   NowPlayingState,
   PlaylistSummary,
+  PluginManifest,
   QueueState,
+  RadioStation,
   RecentPlaylistEntry,
   RemoteJoinResponse,
   ScrobbleStatus,
@@ -147,7 +149,7 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>, fallba
 export const api = {
   getBootstrapInfo: () =>
     safeInvoke<BootstrapInfo>("get_bootstrap_info", undefined, () => ({
-      current_version: "2.0.0",
+      current_version: "2.1.0",
       media_server_port: 0,
       media_server_token: "",
       settings: {
@@ -192,6 +194,7 @@ export const api = {
         maloja_api_key: "",
         minimize_to_tray: true,
         ytm_auto_radio: true,
+        smart_spotify_bridge: true,
         crossfade_secs: 0,
         normalize_volume: false,
         bass_boost_db: 0,
@@ -283,6 +286,10 @@ export const api = {
         return ["jhsl337_", "premium"];
       }
     ),
+  spotifyConnectBuiltin: () =>
+    safeInvoke<boolean>("spotify_connect_builtin", undefined, () => true),
+  spotifyDisconnectBuiltin: () =>
+    safeInvoke<void>("spotify_disconnect_builtin"),
   spotifyRefreshSession: () =>
     safeInvoke<[boolean, string | null, string | null]>(
       "spotify_refresh_session",
@@ -485,7 +492,8 @@ export const api = {
     artist: string,
     track: string,
     album?: string | null,
-    durationMs?: number | null
+    durationMs?: number | null,
+    localPath?: string | null
   ) =>
     safeInvoke<LyricsResponse>(
       "get_lyrics",
@@ -494,6 +502,7 @@ export const api = {
         track,
         album: album ?? null,
         durationMs: durationMs ?? null,
+        localPath: localPath ?? null,
       },
       () => ({
         track_name: track,
@@ -541,6 +550,10 @@ export const api = {
     safeInvoke<AlbumPage>("ytm_get_album_page", { browseId }),
   ytmGetRadio: (videoId: string) =>
     safeInvoke<TrackInfo[]>("ytm_get_radio", { videoId }, () => []),
+  ytmPrefetch: (videoIds: string[]) =>
+    safeInvoke<void>("ytm_prefetch", { videoIds }),
+  ytmGetStreamCodec: (videoId: string) =>
+    safeInvoke<string | null>("ytm_get_stream_codec", { videoId }, () => "AAC 128k"),
   ytmListPlaylists: () =>
     safeInvoke<YtmPlaylist[]>("ytm_list_playlists", undefined, () => []),
   ytmCreatePlaylist: (
@@ -675,7 +688,71 @@ export const api = {
     safeInvoke<boolean>("jam_remote_vote_skip", { hostUrl, roomCode, guestId }),
   jamRemoteReact: (hostUrl: string, roomCode: string, guestId: string, emoji: string) =>
     safeInvoke<void>("jam_remote_react", { hostUrl, roomCode, guestId, emoji }),
+  translateLyrics: (lines: string[], targetLang: string) =>
+    safeInvoke<string[]>("translate_lyrics", { lines, targetLang }, () => lines),
+  librefmLogin: (username: string, password: string) =>
+    safeInvoke<string>("librefm_login", { username, password }, () => username),
+  subsonicPing: (url: string, user: string, password: string) =>
+    safeInvoke<string>("subsonic_ping", { url, user, password }, () => "Navidrome v1.16.1"),
+  subsonicSearch: (query: string) =>
+    safeInvoke<TrackInfo[]>("subsonic_search", { query }, () => []),
+  subsonicGetAlbums: (listType = "newest") =>
+    safeInvoke<AlbumSummary[]>("subsonic_get_albums", { listType }, () => []),
+  subsonicGetAlbumTracks: (albumId: string) =>
+    safeInvoke<TrackInfo[]>("subsonic_get_album_tracks", { albumId }, () => []),
+  subsonicGetPlaylists: () =>
+    safeInvoke<PlaylistSummary[]>("subsonic_get_playlists", undefined, () => []),
+  subsonicGetPlaylistTracks: (playlistId: string) =>
+    safeInvoke<TrackInfo[]>("subsonic_get_playlist_tracks", { playlistId }, () => []),
+  jellyfinLogin: (url: string, username: string, password: string) =>
+    safeInvoke<[string, string]>("jellyfin_login", { url, username, password }, () => ["demo", username]),
+  jellyfinPing: (url: string, apiKey: string, userId = "") =>
+    safeInvoke<string>("jellyfin_ping", { url, apiKey, userId }, () => "Jellyfin 10.9"),
+  jellyfinSearch: (query: string) =>
+    safeInvoke<TrackInfo[]>("jellyfin_search", { query }, () => []),
+  jellyfinGetAlbums: () =>
+    safeInvoke<AlbumSummary[]>("jellyfin_get_albums", undefined, () => []),
+  jellyfinGetAlbumTracks: (albumId: string) =>
+    safeInvoke<TrackInfo[]>("jellyfin_get_album_tracks", { albumId }, () => []),
+  deezerCharts: () =>
+    safeInvoke<TrackInfo[]>("deezer_charts", undefined, () => []),
+  deezerSearch: (query: string) =>
+    safeInvoke<TrackInfo[]>("deezer_search", { query }, () => []),
+  deezerResolvePlay: (artist: string, title: string) =>
+    safeInvoke<string>("deezer_resolve_play", { artist, title }),
+  radioSearch: (query = "", tag?: string | null) =>
+    safeInvoke<RadioStation[]>("radio_search", { query, tag: tag ?? null }, () => []),
+  pluginsList: () =>
+    safeInvoke<PluginManifest[]>("plugins_list", undefined, () => []),
+  pluginsSave: (manifest: PluginManifest) =>
+    safeInvoke<PluginManifest>("plugins_save", { manifest }, () => manifest),
+  pluginsToggle: (pluginId: string, enabled: boolean) =>
+    safeInvoke<PluginManifest>("plugins_toggle", { pluginId, enabled }),
+  pluginsDelete: (pluginId: string) =>
+    safeInvoke<void>("plugins_delete", { pluginId }),
+  pluginsGetActiveCss: () =>
+    safeInvoke<string>("plugins_get_active_css", undefined, () => ""),
+  pluginsGetObsDir: () =>
+    safeInvoke<string>("plugins_get_obs_dir", undefined, () => "%APPDATA%/Rustify/obs"),
 };
+
+export function subsonicStreamUrl(port: number, songId: string, token = mediaServerToken): string {
+  if (!port || !songId) return "";
+  const base = `http://127.0.0.1:${port}/provider-stream/subsonic/${encodeURIComponent(songId)}`;
+  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+}
+
+export function jellyfinStreamUrl(port: number, itemId: string, token = mediaServerToken): string {
+  if (!port || !itemId) return "";
+  const base = `http://127.0.0.1:${port}/provider-stream/jellyfin/${encodeURIComponent(itemId)}`;
+  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+}
+
+export function radioStreamUrl(port: number, rawUrl: string, token = mediaServerToken): string {
+  if (!port || !rawUrl) return "";
+  const base = `http://127.0.0.1:${port}/provider-stream/radio?url=${encodeURIComponent(rawUrl)}`;
+  return token ? `${base}&token=${encodeURIComponent(token)}` : base;
+}
 
 export function ytmStreamUrl(port: number, videoId: string, token = mediaServerToken): string {
   if (!port || !videoId) return "";

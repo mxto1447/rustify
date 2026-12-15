@@ -5,6 +5,7 @@ import {
   Gauge,
   Heart,
   ListMusic,
+  Loader2,
   Maximize2,
   Mic2,
   MonitorSpeaker,
@@ -30,6 +31,8 @@ import type { NowPlayingState, SoloistStatus, TrackInfo } from "../types";
 
 interface Props {
   nowPlaying: NowPlayingState;
+  isBuffering?: boolean;
+  ytmCodecLabel?: string | null;
   lyricsActive: boolean;
   queueOpen: boolean;
   spotifyConnected: boolean;
@@ -66,6 +69,8 @@ const SPEED_OPTIONS = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5];
 
 const PlayerDockInner: React.FC<Props> = ({
   nowPlaying,
+  isBuffering = false,
+  ytmCodecLabel = null,
   lyricsActive,
   queueOpen,
   spotifyConnected,
@@ -155,17 +160,33 @@ const PlayerDockInner: React.FC<Props> = ({
   };
 
   const deviceShortLabel =
-    nowPlaying.source === "youtube"
-      ? "YT Music"
-      : soloistStatus?.paired
-        ? soloistStatus.stream_quality?.includes("FLAC")
-          ? "Soloist FLAC"
-          : "Soloist"
-        : builtinReady
-          ? "Rust 320k"
-          : nowPlaying.source === "local"
-            ? "Audio Local"
-            : "Sin salida";
+    nowPlaying.device_name?.startsWith("Smart Bridge")
+      ? ytmCodecLabel
+        ? `Bridge · ${ytmCodecLabel}`
+        : "Smart Bridge"
+      : nowPlaying.source === "youtube"
+        ? ytmCodecLabel
+          ? `YT · ${ytmCodecLabel}`
+          : "YT Music"
+        : nowPlaying.source === "subsonic"
+          ? "Subsonic"
+          : nowPlaying.source === "jellyfin"
+            ? "Jellyfin"
+            : nowPlaying.source === "deezer"
+              ? "Deezer"
+              : nowPlaying.source === "radio"
+                ? ytmCodecLabel
+                  ? `Radio · ${ytmCodecLabel}`
+                  : "Radio LIVE"
+                : soloistStatus?.paired
+                  ? soloistStatus.stream_quality?.includes("FLAC")
+                    ? "Soloist FLAC"
+                    : "Soloist"
+                  : builtinReady
+                    ? "Rust 320k"
+                    : nowPlaying.source === "local"
+                      ? "Audio Local"
+                      : "Sin salida";
 
   const loopAPct = loopSeg.aMs !== null ? Math.min(100, (loopSeg.aMs / duration) * 100) : null;
   const loopBPct = loopSeg.bMs !== null ? Math.min(100, (loopSeg.bMs / duration) * 100) : null;
@@ -275,9 +296,17 @@ const PlayerDockInner: React.FC<Props> = ({
             type="button"
             className="play-fab"
             onClick={onTogglePlay}
-            title={nowPlaying.is_playing ? "Pausar (Espacio)" : "Reproducir (Espacio)"}
+            title={
+              isBuffering
+                ? "Cargando flujo de audio…"
+                : nowPlaying.is_playing
+                  ? "Pausar (Espacio)"
+                  : "Reproducir (Espacio)"
+            }
           >
-            {nowPlaying.is_playing ? (
+            {isBuffering ? (
+              <Loader2 size={17} className="spin" />
+            ) : nowPlaying.is_playing ? (
               <Pause size={17} fill="currentColor" />
             ) : (
               <Play size={17} fill="currentColor" style={{ marginLeft: 2 }} />

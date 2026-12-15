@@ -58,6 +58,12 @@ impl ScrobbleManager {
             } else {
                 Some(settings.lastfm_username.clone())
             },
+            librefm_connected: !settings.librefm_session_key.trim().is_empty(),
+            librefm_user: if settings.librefm_username.trim().is_empty() {
+                None
+            } else {
+                Some(settings.librefm_username.clone())
+            },
             listenbrainz_configured: !settings.listenbrainz_token.trim().is_empty(),
             maloja_configured: !settings.maloja_url.trim().is_empty()
                 && !settings.maloja_api_key.trim().is_empty(),
@@ -138,6 +144,7 @@ impl ScrobbleManager {
 
 fn has_any_scrobbler(settings: &AppSettings) -> bool {
     !settings.lastfm_session_key.trim().is_empty()
+        || !settings.librefm_session_key.trim().is_empty()
         || !settings.listenbrainz_token.trim().is_empty()
         || (!settings.maloja_url.trim().is_empty() && !settings.maloja_api_key.trim().is_empty())
 }
@@ -211,6 +218,25 @@ async fn send_now_playing(settings: &AppSettings, track: &TrackInfo, duration_ms
             .await;
     }
 
+    if !settings.librefm_session_key.trim().is_empty() {
+        let mut params = BTreeMap::new();
+        params.insert("api_key", "rustify_librefm_key".to_string());
+        params.insert("artist", track.artist.clone());
+        params.insert("method", "track.updateNowPlaying".to_string());
+        params.insert("sk", settings.librefm_session_key.trim().to_string());
+        params.insert("track", track.title.clone());
+        if !track.album.trim().is_empty() {
+            params.insert("album", track.album.clone());
+        }
+        if duration_ms >= 1000 {
+            params.insert("duration", (duration_ms / 1000).to_string());
+        }
+        let sig = sign_lastfm(&params, "rustify_librefm_secret");
+        params.insert("api_sig", sig);
+        params.insert("format", "json".to_string());
+        let _ = client.post("https://libre.fm/2.0/").form(&params).send().await;
+    }
+
     if !settings.listenbrainz_token.trim().is_empty() {
         let mut meta = serde_json::Map::new();
         meta.insert("artist_name".to_string(), json!(track.artist));
@@ -269,6 +295,25 @@ async fn send_scrobble(
             .await;
     }
 
+    if !settings.librefm_session_key.trim().is_empty() {
+        let mut params = BTreeMap::new();
+        params.insert("api_key", "rustify_librefm_key".to_string());
+        params.insert("artist", track.artist.clone());
+        params.insert("method", "track.updateNowPlaying".to_string());
+        params.insert("sk", settings.librefm_session_key.trim().to_string());
+        params.insert("track", track.title.clone());
+        if !track.album.trim().is_empty() {
+            params.insert("album", track.album.clone());
+        }
+        if duration_ms >= 1000 {
+            params.insert("duration", (duration_ms / 1000).to_string());
+        }
+        let sig = sign_lastfm(&params, "rustify_librefm_secret");
+        params.insert("api_sig", sig);
+        params.insert("format", "json".to_string());
+        let _ = client.post("https://libre.fm/2.0/").form(&params).send().await;
+    }
+
     if !settings.listenbrainz_token.trim().is_empty() {
         let mut meta = serde_json::Map::new();
         meta.insert("artist_name".to_string(), json!(track.artist));
@@ -316,6 +361,69 @@ async fn send_scrobble(
         body.insert("time".to_string(), json!(timestamp));
         let _ = client.post(&endpoint).json(&Value::Object(body)).send().await;
     }
+
+    if !settings.librefm_session_key.trim().is_empty() {
+        let mut params = BTreeMap::new();
+        params.insert("api_key", "rustify_librefm_key".to_string());
+        params.insert("artist", track.artist.clone());
+        params.insert("method", "track.scrobble".to_string());
+        params.insert("sk", settings.librefm_session_key.trim().to_string());
+        params.insert("timestamp", timestamp.to_string());
+        params.insert("track", track.title.clone());
+        if !track.album.trim().is_empty() {
+            params.insert("album", track.album.clone());
+        }
+        if duration_ms >= 1000 {
+            params.insert("duration", (duration_ms / 1000).to_string());
+        }
+        let sig = sign_lastfm(&params, "rustify_librefm_secret");
+        params.insert("api_sig", sig);
+        params.insert("format", "json".to_string());
+        let _ = client.post("https://libre.fm/2.0/").form(&params).send().await;
+    }
+}
+
+pub async fn librefm_authenticate(username: &str, password: &str) -> Result<(String, String), String> {
+    let u = username.trim();
+    if u.is_empty() || password.is_empty() {
+        return Err("Introduce usuario y contraseña de Libre.fm.".to_string());
+    }
+    let auth_token = md5_hex(format!("{}{}", u.to_lowercase(), md5_hex(password.as_bytes())).as_bytes());
+    let mut params = BTreeMap::new();
+    params.insert("api_key", "rustify_librefm_key".to_string());
+    params.insert("authToken", auth_token);
+    params.insert("method", "auth.getMobileSession".to_string());
+    params.insert("username", u.to_string());
+    let sig = sign_lastfm(&params, "rustify_librefm_secret");
+    params.insert("api_sig", sig);
+    params.insert("format", "json".to_string());
+
+    let resp = http_client()
+        .post("https://libre.fm/2.0/")
+        .form(&params)
+        .send()
+        .await
+        .map_err(|e| format!("Error conectando con Libre.fm: {}", e))?;
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Respuesta inválida de Libre.fm: {}", e))?;
+    let key = body
+        .pointer("/session/key")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| {
+            body["message"]
+                .as_str()
+                .unwrap_or("Credenciales de Libre.fm rechazadas.")
+                .to_string()
+        })?;
+    let name = body
+        .pointer("/session/name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(u)
+        .to_string();
+    Ok((key, name))
 }
 
 pub async fn lastfm_begin_auth(api_key: &str, api_secret: &str) -> Result<(String, String), String> {

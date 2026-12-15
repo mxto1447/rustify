@@ -163,6 +163,8 @@ pub struct AppSettings {
     pub minimize_to_tray: bool,
     #[serde(default = "default_true")]
     pub ytm_auto_radio: bool,
+    #[serde(default = "default_true")]
+    pub smart_spotify_bridge: bool,
     #[serde(default)]
     pub crossfade_secs: f32,
     #[serde(default)]
@@ -175,6 +177,42 @@ pub struct AppSettings {
     pub lyrics_offset_ms: i32,
     #[serde(default = "default_lyrics_font_scale")]
     pub lyrics_font_scale: f32,
+    #[serde(default)]
+    pub subsonic_url: String,
+    #[serde(default)]
+    pub subsonic_user: String,
+    #[serde(default)]
+    pub subsonic_password: String,
+    #[serde(default)]
+    pub jellyfin_url: String,
+    #[serde(default)]
+    pub jellyfin_api_key: String,
+    #[serde(default)]
+    pub jellyfin_user_id: String,
+    #[serde(default)]
+    pub librefm_username: String,
+    #[serde(default)]
+    pub librefm_session_key: String,
+    #[serde(default)]
+    pub lyrics_translate_lang: String,
+    #[serde(default)]
+    pub ollama_url: String,
+    #[serde(default)]
+    pub ollama_model: String,
+    #[serde(default)]
+    pub obs_export_enabled: bool,
+    #[serde(default)]
+    pub webhook_url: String,
+    #[serde(default)]
+    pub custom_css: String,
+    #[serde(default)]
+    pub font_family: String,
+    #[serde(default)]
+    pub ui_language: String,
+    #[serde(default)]
+    pub parametric_eq_enabled: bool,
+    #[serde(default)]
+    pub parametric_bands: Vec<ParametricBand>,
 }
 
 fn default_redirect_uri() -> String {
@@ -240,12 +278,31 @@ impl Default for AppSettings {
             maloja_api_key: String::new(),
             minimize_to_tray: true,
             ytm_auto_radio: true,
+            smart_spotify_bridge: true,
             crossfade_secs: 0.0,
             normalize_volume: false,
             bass_boost_db: 0.0,
             stereo_pan: 0.0,
             lyrics_offset_ms: 0,
             lyrics_font_scale: 1.0,
+            subsonic_url: String::new(),
+            subsonic_user: String::new(),
+            subsonic_password: String::new(),
+            jellyfin_url: String::new(),
+            jellyfin_api_key: String::new(),
+            jellyfin_user_id: String::new(),
+            librefm_username: String::new(),
+            librefm_session_key: String::new(),
+            lyrics_translate_lang: String::new(),
+            ollama_url: String::new(),
+            ollama_model: "llama3.2".to_string(),
+            obs_export_enabled: false,
+            webhook_url: String::new(),
+            custom_css: String::new(),
+            font_family: "default".to_string(),
+            ui_language: "es".to_string(),
+            parametric_eq_enabled: false,
+            parametric_bands: Vec::new(),
         }
     }
 }
@@ -517,9 +574,51 @@ pub struct YtmSearchResults {
 pub struct ScrobbleStatus {
     pub lastfm_connected: bool,
     pub lastfm_user: Option<String>,
+    #[serde(default)]
+    pub librefm_connected: bool,
+    #[serde(default)]
+    pub librefm_user: Option<String>,
     pub listenbrainz_configured: bool,
     pub maloja_configured: bool,
     pub last_scrobble: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParametricBand {
+    pub id: String,
+    pub frequency: f32,
+    pub gain: f32,
+    pub q: f32,
+    pub filter_type: String, // "peaking" | "lowshelf" | "highshelf" | "lowpass" | "highpass"
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadioStation {
+    pub id: String,
+    pub name: String,
+    pub stream_url: String,
+    pub favicon: Option<String>,
+    pub country: String,
+    pub tags: String,
+    pub codec: String,
+    pub bitrate: u32,
+    pub votes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginManifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub description: String,
+    pub kind: String, // "theme_css" | "webhook" | "obs_overlay" | "radio_pack"
+    pub enabled: bool,
+    #[serde(default)]
+    pub custom_css: Option<String>,
+    #[serde(default)]
+    pub webhook_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
