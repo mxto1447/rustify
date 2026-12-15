@@ -623,6 +623,25 @@ async fn serve_jellyfin_stream(
     proxy_audio_stream(&url, &headers, Some(("X-Emby-Token", creds.jellyfin_api_key.as_str()))).await
 }
 
+fn extract_playlist_stream_url(body: &str) -> Option<String> {
+    for raw in body.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("File1=").or_else(|| line.strip_prefix("file1=")) {
+            let candidate = rest.trim();
+            if candidate.starts_with("http://") || candidate.starts_with("https://") {
+                return Some(candidate.to_string());
+            }
+        }
+        if line.starts_with("http://") || line.starts_with("https://") {
+            return Some(line.to_string());
+        }
+    }
+    None
+}
+
 async fn serve_radio_stream(
     State(state): State<MediaServerState>,
     Query(q): Query<RadioStreamQuery>,
@@ -635,7 +654,74 @@ async fn serve_radio_stream(
     if !clean.starts_with("http://") && !clean.starts_with("https://") {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    proxy_audio_stream(clean, &headers, None).await
+
+    let mut target_url = clean.to_string();
+    for _hop in 0..2 {
+        let Ok(upstream) = crate::youtube_music::ytm_stream_client()
+            .get(&target_url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Rustify/2.1",
+            )
+            .header("Icy-MetaData", "0")
+            .header("Accept", "*/*")
+            .send()
+            .await
+        else {
+            return StatusCode::BAD_GATEWAY.into_response();
+        };
+
+        if !upstream.status().is_success() {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+
+        let ct_raw = upstream
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("audio/mpeg")
+            .to_string();
+        let ct_lower = ct_raw.to_ascii_lowercase();
+
+        // Automatically unwrap .pls / .m3u radio playlists to their actual audio stream URL
+        if ct_lower.contains("mpegurl")
+            || ct_lower.contains("scpls")
+            || ct_lower.contains("text/plain")
+            || target_url.to_ascii_lowercase().ends_with(".pls")
+            || target_url.to_ascii_lowercase().ends_with(".m3u")
+        {
+            if let Ok(txt) = upstream.text().await {
+                if let Some(real_url) = extract_playlist_stream_url(&txt) {
+                    target_url = real_url;
+                    continue;
+                }
+            }
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+
+        let content_type = if ct_lower.starts_with("audio/") || ct_lower.starts_with("application/ogg") {
+            ct_raw
+        } else {
+            "audio/mpeg".to_string()
+        };
+
+        let stream = futures_util::stream::unfold(upstream, |mut resp| async move {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => Some((Ok::<_, std::io::Error>(chunk), resp)),
+                _ => None,
+            }
+        });
+
+        // Live Icecast/Shoutcast stream: NEVER advertise Accept-Ranges: bytes (prevents WebView2 stalls)
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::CACHE_CONTROL, "no-store, no-cache")
+            .body(Body::from_stream(stream))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    StatusCode::BAD_GATEWAY.into_response()
 }
 
 async fn serve_web_wallpaper_file(

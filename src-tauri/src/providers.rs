@@ -650,12 +650,21 @@ fn parse_radio_station(item: &Value) -> Option<RadioStation> {
     if name.is_empty() {
         return None;
     }
+    if item.get("hls").and_then(|v| v.as_u64()) == Some(1) {
+        return None;
+    }
+    if item.get("lastcheckok").and_then(|v| v.as_u64()) == Some(0) {
+        return None;
+    }
     let stream_url = item
         .get("url_resolved")
         .or_else(|| item.get("url"))
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
-        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))?;
+        .filter(|s| {
+            (s.starts_with("http://") || s.starts_with("https://"))
+                && !s.to_ascii_lowercase().contains(".m3u8")
+        })?;
 
     Some(RadioStation {
         id,

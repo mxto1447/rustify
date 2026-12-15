@@ -1,5 +1,17 @@
 # Cambios
 
+## [2.1.2]
+
+Correcciones clave tras pruebas en vivo: minimizado nativo en pantalla completa, Radio de YouTube Music resiliente con fallback, proxy dedicado para Radio en vivo (sin cortes ni `.pls`/`.m3u` rotos), corrección de portadas gigantes en Proveedores/Radio y estadísticas Wrapped actualizadas en tiempo real y en vivo.
+
+### Novedades y correcciones
+
+- **Minimizado real desde Pantalla Completa (`minimize_main_window`):** nuevo comando nativo en Rust/Win32 (`ShowWindow(..., SW_MINIMIZE)`) tras salir de pantalla completa y bloqueo temporal de auto-restauración para evitar que Windows vuelva a expandir la ventana al instante.
+- **Radio de YouTube Music arreglada:** corregido el modo `ytm:radio` en `handlePlayTrack`, inyección de `visitorData` en InnerTube `next`, fallback automático por búsqueda si un vídeo no tiene mix `RDAMVM`, y avance automático bajo demanda al pulsar Siguiente.
+- **Radio en vivo sin bugs:** filtrado de emisoras rotas/HLS-only en Radio Browser, proxy de streaming en vivo sin `Accept-Ranges` ni `Range` para servidores Icecast/Shoutcast, resolución automática de playlists `.pls`/`.m3u` y protección contra duración `Infinity` en `formatMs`.
+- **Portadas ajustadas correctamente:** añadidas reglas CSS dedicadas para `.track-thumb`, `.media-card-art`, `.card-grid` y tarjetas de Proveedores/Radio evitando imágenes a tamaño nativo gigante.
+- **Wrapped en vivo y tiempo real:** recarga automática con evento `history-updated`, tarjeta **"Escuchando en vivo"** con temporizador segundo a segundo y suma en directo al tiempo total de escucha y rankings.
+
 ## [2.1.1]
 
 Corrección crítica de arranque en Windows: solucionado el panic de Tokio al precalentar YouTube Music en `.setup()` / `ytm_prefetch` y añadido gestor nativo de instancia única para despertar la ventana desde la bandeja del sistema en lugar de chocar con WebView2 (`0x800700AA`).
