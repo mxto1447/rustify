@@ -1098,7 +1098,7 @@ async fn ytm_get_radio(video_id: String) -> Result<Vec<TrackInfo>, String> {
 }
 
 #[tauri::command]
-fn ytm_prefetch(video_ids: Vec<String>) {
+async fn ytm_prefetch(video_ids: Vec<String>) {
     youtube_music::prefetch_tracks(video_ids);
 }
 
@@ -1634,8 +1634,40 @@ async fn jam_remote_react(
     lan_jam::jam_remote_react(&host_url, &room_code, &guest_id, &emoji).await
 }
 
+/// Single-instance wakeup helper: if another Rustify instance is already running
+/// (e.g. minimized in the Windows tray), tell it to show & focus its window instead
+/// of letting a second WebView2 instance crash with HRESULT 0x800700AA.
+fn try_focus_existing_instance() -> bool {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let lock_path = config::app_data_dir().join("instance.port");
+    let Ok(raw) = std::fs::read_to_string(&lock_path) else {
+        return false;
+    };
+    let port: u16 = match raw.trim().rsplit(':').next().and_then(|s| s.parse().ok()) {
+        Some(p) if p > 0 => p,
+        _ => return false,
+    };
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
+    if stream.write_all(b"SHOW\n").is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 8];
+    matches!(stream.read(&mut buf), Ok(n) if n >= 2 && &buf[..2] == b"OK")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if try_focus_existing_instance() {
+        return;
+    }
     updater::cleanup_old_update_files();
     let settings = config::load_settings();
     let initial_soloist_key = settings.soloist_api_key.clone();
@@ -1816,8 +1848,43 @@ pub fn run() {
                 }
             });
 
+            // Single-instance loopback listener so relaunching rustify.exe wakes the tray window cleanly
+            let wake_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                if let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await {
+                    if let Ok(addr) = listener.local_addr() {
+                        let lock_path = config::app_data_dir().join("instance.port");
+                        let _ = std::fs::write(
+                            &lock_path,
+                            format!("{}:{}", std::process::id(), addr.port()),
+                        );
+                        loop {
+                            let Ok((mut sock, _)) = listener.accept().await else {
+                                break;
+                            };
+                            let mut buf = [0u8; 16];
+                            if let Ok(n) = sock.read(&mut buf).await {
+                                if n > 0 && buf[..n].starts_with(b"SHOW") {
+                                    let _ = sock.write_all(b"OK\n").await;
+                                    if let Some(win) = wake_handle.get_webview_window("main") {
+                                        perf::set_window_visible(true);
+                                        perf::set_eco_qos(false);
+                                        let _ = win.show();
+                                        let _ = win.unminimize();
+                                        let _ = win.set_focus();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
             // Pre-warm YouTube Music InnerTube visitorData + TLS pool for instant first play
-            youtube_music::prewarm();
+            tauri::async_runtime::spawn(async {
+                youtube_music::prewarm();
+            });
 
             let soloist_handle = app.handle().clone();
             let solo_key = initial_soloist_key.clone();

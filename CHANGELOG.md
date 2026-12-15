@@ -1,5 +1,14 @@
 # Cambios
 
+## [2.1.1]
+
+Corrección crítica de arranque en Windows: solucionado el panic de Tokio al precalentar YouTube Music en `.setup()` / `ytm_prefetch` y añadido gestor nativo de instancia única para despertar la ventana desde la bandeja del sistema en lugar de chocar con WebView2 (`0x800700AA`).
+
+### Novedades y correcciones
+
+- **Corrección crítica de inicio (`tokio::spawn` fuera de runtime):** `youtube_music::prewarm()`, `prefetch_tracks()` y `get_or_start_spool()` ahora usan un dispatcher seguro (`Handle::try_current()` con fallback a `tauri::async_runtime::spawn`) y `ytm_prefetch` es comando `async`.
+- **Instancia única nativa en Windows:** al abrir `rustify.exe` mientras ya existe una instancia minimizada en la bandeja del sistema, Rustify despierta y enfoca la ventana existente automáticamente en lugar de fallar con error WebView2 `0x800700AA`.
+
 ## [2.1.0]
 
 Motor de reproducción ultrarrápido replicado de **Sonora** (Spooler RAM progresivo, WebSocket persistente para Soloist, Reproductor Integrado Rust 320k, Smart Bridge) y paridad 100% del ecosistema Sonora: **Subsonic/Navidrome, Jellyfin, Deezer, Radio en vivo, Hub de Plugins, Traductor de Letras IA, Libre.fm, OBS Exporter y Ecualizador Paramétrico**.
