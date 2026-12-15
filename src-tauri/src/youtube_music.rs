@@ -976,18 +976,33 @@ fn walk_collect_panel_tracks(val: &Value, out: &mut Vec<TrackInfo>) {
 }
 
 pub async fn get_track_radio(video_id: &str) -> Result<Vec<TrackInfo>, String> {
+    get_track_radio_with_seed(video_id, None, None).await
+}
+
+pub async fn get_track_radio_with_seed(
+    video_id: &str,
+    artist_hint: Option<&str>,
+    title_hint: Option<&str>,
+) -> Result<Vec<TrackInfo>, String> {
     let vid = video_id.trim();
     if vid.is_empty() {
         return Ok(Vec::new());
     }
 
+    let visitor_data = get_visitor_data().await;
     let mut seen = HashSet::new();
     seen.insert(vid.to_string());
     let mut tracks = Vec::new();
 
     for playlist_id in [format!("RDAMVM{}", vid), format!("RD{}", vid)] {
+        let mut ctx = web_remix_context();
+        if let Some(ref vd) = visitor_data {
+            if let Some(c) = ctx.get_mut("client").and_then(|v| v.as_object_mut()) {
+                c.insert("visitorData".to_string(), json!(vd));
+            }
+        }
         let body = json!({
-            "context": web_remix_context(),
+            "context": ctx,
             "videoId": vid,
             "playlistId": playlist_id,
             "enablePersistentPlaylistPanel": true,
@@ -1013,6 +1028,32 @@ pub async fn get_track_radio(video_id: &str) -> Result<Vec<TrackInfo>, String> {
             break;
         }
     }
+
+    // Resilient fallback: if InnerTube mix returned too few items, search similar tracks by artist/title
+    if tracks.len() < 4 {
+        let q = match (
+            artist_hint.map(str::trim).filter(|s| !s.is_empty()),
+            title_hint.map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            (Some(a), _) => format!("{} mix", a),
+            (None, Some(t)) => t.to_string(),
+            _ => String::new(),
+        };
+        if !q.is_empty() {
+            if let Ok(res) = search(&q).await {
+                for mut tr in res.tracks {
+                    tr.source = "youtube".to_string();
+                    if seen.insert(tr.id.clone()) {
+                        tracks.push(tr);
+                        if tracks.len() >= 20 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Ok(tracks)
 }
 

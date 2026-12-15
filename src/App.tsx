@@ -308,15 +308,23 @@ export default function App() {
     }
   }, []);
 
+  const restoreFullscreenAfterRef = useRef(0);
+
   const handleMinimizeFromFullscreen = useCallback(async () => {
     if (!isTauriRuntime()) return;
-    const win = getCurrentWindow();
     try {
       restoreFullscreenOnFocusRef.current = true;
-      await win.setFullscreen(false);
-      await win.minimize();
+      restoreFullscreenAfterRef.current = Date.now() + 1400;
+      await api.minimizeMainWindow();
     } catch {
-      // ignore
+      try {
+        const win = getCurrentWindow();
+        await win.setFullscreen(false);
+        await new Promise((r) => window.setTimeout(r, 90));
+        await win.minimize();
+      } catch {
+        // ignore
+      }
     }
   }, []);
 
@@ -654,7 +662,14 @@ export default function App() {
       setIsVisible(vis);
       setIsFocused(foc);
       void api.setUiVisibility(vis && foc);
-      if (vis && foc && restoreFullscreenOnFocusRef.current && appleFullscreenRef.current && isTauriRuntime()) {
+      if (
+        vis &&
+        foc &&
+        Date.now() > restoreFullscreenAfterRef.current &&
+        restoreFullscreenOnFocusRef.current &&
+        appleFullscreenRef.current &&
+        isTauriRuntime()
+      ) {
         restoreFullscreenOnFocusRef.current = false;
         void getCurrentWindow().setFullscreen(true).catch(() => {});
       }
@@ -1040,7 +1055,7 @@ export default function App() {
 
       ytmExtendingRef.current = true;
       void api
-        .ytmGetRadio(currentTrack.id)
+        .ytmGetRadio(currentTrack.id, currentTrack.artist, currentTrack.title)
         .then((more) => {
           if (!more || more.length === 0) return;
           setYtmQueue((prev) => {
@@ -1137,7 +1152,7 @@ export default function App() {
           setYtmQueueMode("radio");
           setYtmRadioSeed(localActiveTrack);
           void api
-            .ytmGetRadio(localActiveTrack.id)
+            .ytmGetRadio(localActiveTrack.id, localActiveTrack.artist, localActiveTrack.title)
             .then((radioTracks) => {
               if (radioTracks.length > 0) {
                 const nextQueue = [localActiveTrack, ...radioTracks];
@@ -1395,10 +1410,30 @@ export default function App() {
   }, [nowPlaying.source, nowPlaying.track, nowPlaying.is_playing, localActiveTrack, showToast]);
 
   const handleNext = useCallback(async () => {
-    if (nowPlaying.source === "youtube" && localActiveTrack && mediaPort > 0) {
+    const loc = localActiveTrackRef.current;
+    const port = mediaPortRef.current;
+    if (
+      loc &&
+      (loc.source === "subsonic" || loc.source === "jellyfin" || loc.source === "deezer")
+    ) {
       const q = ytmQueueRef.current;
       if (q.length > 1) {
-        const idx = q.findIndex((t) => t.id === localActiveTrack.id);
+        const idx = q.findIndex((t) => t.id === loc.id);
+        const nextIdx =
+          nowPlayingRef.current.shuffle && q.length > 2
+            ? Math.floor(Math.random() * q.length)
+            : (idx + 1) % q.length;
+        const next = q[nextIdx];
+        if (next) {
+          void handlePlayTrackRef.current(next, undefined, q.slice(nextIdx + 1));
+        }
+      }
+      return;
+    }
+    if (nowPlaying.source === "youtube" && loc && port > 0) {
+      const q = ytmQueueRef.current;
+      if (q.length > 1) {
+        const idx = q.findIndex((t) => t.id === loc.id);
         const nextIdx =
           nowPlayingRef.current.shuffle && q.length > 2
             ? Math.floor(Math.random() * q.length)
@@ -1407,6 +1442,21 @@ export default function App() {
         if (next) {
           playYtmQueueTrack(next, q, nextIdx);
         }
+        return;
+      }
+      // If queue only has 1 track, fetch YTM Radio on-demand so Next ALWAYS works!
+      try {
+        const radioTracks = await api.ytmGetRadio(loc.id, loc.artist, loc.title);
+        if (radioTracks.length > 0) {
+          const nextQueue = [loc, ...radioTracks];
+          ytmQueueRef.current = nextQueue;
+          setYtmQueue(nextQueue);
+          setYtmQueueMode("radio");
+          setYtmRadioSeed(loc);
+          playYtmQueueTrack(radioTracks[0], nextQueue, 1);
+        }
+      } catch {
+        // ignore
       }
       return;
     }
@@ -1774,7 +1824,8 @@ export default function App() {
       if (nowPlayingRef.current.source === "spotify_api" && nowPlayingRef.current.is_playing) {
         void api.mediaControl("pause").catch(() => {});
       }
-      const isRadioMode = !upcoming || upcoming.length === 0;
+      const isRadioMode =
+        contextUri === "ytm:radio" || !upcoming || upcoming.length === 0;
       const nextQueue = upcoming && upcoming.length > 0 ? [track, ...upcoming] : [track];
       localActiveTrackRef.current = track;
       ytmQueueRef.current = nextQueue;
@@ -1807,6 +1858,7 @@ export default function App() {
       setPlaybackProgressMs(0);
       pushRecentTrackOptimistic(track);
       prefetchUpcomingYtm(nextQueue, 0, port);
+      void api.reportPlaybackActivity(track, true, 0, track.duration_ms).catch(() => {});
       try {
         await audioEngine.playUrl(ytmStreamUrl(port, track.id));
         void api
@@ -1815,13 +1867,10 @@ export default function App() {
             if (localActiveTrackRef.current?.id === track.id) setYtmCodecLabel(codec);
           })
           .catch(() => {});
-        void api
-          .reportPlaybackActivity(track, true, 0, track.duration_ms)
-          .catch(() => {});
         // Populate personalized Auto-Radio recommendations & prefetch next 2 tracks in background
-        if (isRadioMode) {
+        if (isRadioMode && (!upcoming || upcoming.length === 0)) {
           void api
-            .ytmGetRadio(track.id)
+            .ytmGetRadio(track.id, track.artist, track.title)
             .then((radioTracks) => {
               if (
                 localActiveTrackRef.current?.id === track.id &&
@@ -2004,13 +2053,14 @@ export default function App() {
       try {
         showToast(`Generando radio recomendada para ${track.title}…`);
         if (track.source === "youtube") {
-          const radioTracks = await api.ytmGetRadio(track.id);
+          const radioTracks = await api.ytmGetRadio(track.id, track.artist, track.title);
           if (radioTracks.length === 0) {
             showToast("No se encontraron pistas similares en YouTube Music.");
             return;
           }
           setYtmQueueMode("radio");
           setYtmRadioSeed(track);
+          showToast(`Radio iniciada · ${radioTracks.length} pistas recomendadas`);
           await handlePlayTrackRef.current(track, "ytm:radio", radioTracks);
           return;
         }
@@ -2857,6 +2907,7 @@ export default function App() {
                     }));
                     try {
                       await audioEngine.playUrl(radioStreamUrl(port, st.stream_url));
+                      void api.reportPlaybackActivity(radioTrack, true, 0, 0).catch(() => {});
                       showToast(`Radio en vivo · ${st.name}`);
                     } catch (e) {
                       showToast(`No se pudo sintonizar ${st.name}: ${String(e)}`);
@@ -2918,6 +2969,7 @@ export default function App() {
                 <HistoryView
                   spotifyConnected={spotifyConnected}
                   activeTrackId={nowPlaying.track?.id ?? null}
+                  nowPlaying={nowPlaying}
                   onPlayTrack={onPlayTrackStable}
                   onTrackContextMenu={openTrackContextMenu}
                   onOpenAlbum={openAlbumPage}

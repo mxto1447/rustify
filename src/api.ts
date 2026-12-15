@@ -149,7 +149,7 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>, fallba
 export const api = {
   getBootstrapInfo: () =>
     safeInvoke<BootstrapInfo>("get_bootstrap_info", undefined, () => ({
-      current_version: "2.1.1",
+      current_version: "2.1.2",
       media_server_port: 0,
       media_server_token: "",
       settings: {
@@ -224,6 +224,8 @@ export const api = {
     safeInvoke<void>("save_app_settings", { settings }),
   setUiVisibility: (visible: boolean) =>
     safeInvoke<void>("set_ui_visibility", { visible }),
+  minimizeMainWindow: () =>
+    safeInvoke<void>("minimize_main_window"),
   scanWallpaperEngine: () =>
     safeInvoke<[WallpaperEngineStatus, WallpaperItem[]]>(
       "scan_wallpaper_engine",
@@ -548,8 +550,12 @@ export const api = {
     safeInvoke<ArtistPage>("ytm_get_artist_page", { browseId }),
   ytmGetAlbumPage: (browseId: string) =>
     safeInvoke<AlbumPage>("ytm_get_album_page", { browseId }),
-  ytmGetRadio: (videoId: string) =>
-    safeInvoke<TrackInfo[]>("ytm_get_radio", { videoId }, () => []),
+  ytmGetRadio: (videoId: string, artist?: string | null, title?: string | null) =>
+    safeInvoke<TrackInfo[]>(
+      "ytm_get_radio",
+      { videoId, artist: artist ?? null, title: title ?? null },
+      () => []
+    ),
   ytmPrefetch: (videoIds: string[]) =>
     safeInvoke<void>("ytm_prefetch", { videoIds }),
   ytmGetStreamCodec: (videoId: string) =>
@@ -796,7 +802,7 @@ export function liveWallpaperFrameUrl(
 }
 
 export function formatMs(ms: number): string {
-  if (!ms || ms < 0) return "0:00";
+  if (!Number.isFinite(ms) || !ms || ms < 0) return "0:00";
   const totalSecs = Math.floor(ms / 1000);
   const mins = Math.floor(totalSecs / 60);
   const secs = totalSecs % 60;

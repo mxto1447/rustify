@@ -190,6 +190,27 @@ async fn scan_wallpaper_engine(
 }
 
 #[tauri::command]
+async fn minimize_main_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.is_fullscreen().unwrap_or(false) {
+        let _ = window.set_fullscreen(false);
+        tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+    }
+    let _ = window.minimize();
+    #[cfg(windows)]
+    {
+        if let Ok(hwnd) = window.hwnd() {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    windows::Win32::Foundation::HWND(hwnd.0),
+                    windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn set_ui_visibility(state: State<'_, AppState>, visible: bool) -> Result<(), String> {
     perf::set_window_visible(visible);
     if !visible {
@@ -1093,8 +1114,12 @@ async fn ytm_get_album_page(browse_id: String) -> Result<AlbumPage, String> {
 }
 
 #[tauri::command]
-async fn ytm_get_radio(video_id: String) -> Result<Vec<TrackInfo>, String> {
-    youtube_music::get_track_radio(&video_id).await
+async fn ytm_get_radio(
+    video_id: String,
+    artist: Option<String>,
+    title: Option<String>,
+) -> Result<Vec<TrackInfo>, String> {
+    youtube_music::get_track_radio_with_seed(&video_id, artist.as_deref(), title.as_deref()).await
 }
 
 #[tauri::command]
@@ -1192,6 +1217,7 @@ async fn clear_listening_history() -> Result<(), String> {
 
 #[tauri::command]
 async fn report_playback_activity(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     track: Option<TrackInfo>,
     is_playing: bool,
@@ -1215,6 +1241,7 @@ async fn report_playback_activity(
         .plugin_runtime
         .on_playback_update(&settings, track.as_ref(), is_playing, progress_ms, duration_ms)
         .await;
+    let _ = app.emit("history-updated", ());
     Ok(())
 }
 
@@ -1961,6 +1988,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_info,
             save_app_settings,
+            minimize_main_window,
             set_ui_visibility,
             scan_wallpaper_engine,
             apply_wallpaper_to_desktop,

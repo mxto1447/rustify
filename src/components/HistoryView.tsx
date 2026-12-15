@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   BarChart3,
   Check,
@@ -8,15 +9,18 @@ import {
   Flame,
   Music2,
   Play,
+  Radio,
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { api, formatMs } from "../api";
-import type { AlbumSummary, HistoryEntry, TrackInfo } from "../types";
+import { api, formatMs, isTauriRuntime } from "../api";
+import { usePlaybackProgress } from "../playbackProgressStore";
+import type { AlbumSummary, HistoryEntry, NowPlayingState, TrackInfo } from "../types";
 
 interface Props {
   spotifyConnected: boolean;
   activeTrackId: string | null;
+  nowPlaying?: NowPlayingState;
   onPlayTrack: (track: TrackInfo, contextUri?: string, upcoming?: TrackInfo[]) => void;
   onTrackContextMenu?: (track: TrackInfo, e: React.MouseEvent) => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
@@ -39,11 +43,13 @@ function dayKey(epochSec: number): string {
 export const HistoryView: React.FC<Props> = ({
   spotifyConnected,
   activeTrackId,
+  nowPlaying,
   onPlayTrack,
   onTrackContextMenu,
   onOpenAlbum,
 }) => {
-  const [tab, setTab] = useState<"history" | "stats" | "releases">("history");
+  const liveProgressMs = usePlaybackProgress();
+  const [tab, setTab] = useState<"history" | "stats" | "releases">("stats");
   const [sourceFilter, setSourceFilter] = useState<"all" | "spotify_api" | "youtube" | "local">(
     "all"
   );
@@ -53,18 +59,20 @@ export const HistoryView: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [copiedWrapped, setCopiedWrapped] = useState(false);
 
-  const loadHistory = () => {
-    setLoading(true);
+  const loadHistory = useCallback((silent = false) => {
+    if (!silent) setLoading(true);
     api
       .getListeningHistory()
       .then(setHistory)
       .catch(() => {})
-      .finally(() => setLoading(false));
-  };
+      .finally(() => {
+        if (!silent) setLoading(false);
+      });
+  }, []);
 
   useEffect(() => {
     if (tab === "history" || tab === "stats") {
-      loadHistory();
+      loadHistory(history.length > 0);
     } else if (spotifyConnected) {
       setLoading(true);
       api
@@ -73,7 +81,31 @@ export const HistoryView: React.FC<Props> = ({
         .catch(() => {})
         .finally(() => setLoading(false));
     }
-  }, [tab, spotifyConnected]);
+  }, [tab, spotifyConnected, loadHistory]);
+
+  // Live real-time refresh whenever the active track changes or Rust logs a new play
+  useEffect(() => {
+    if (tab !== "history" && tab !== "stats") return;
+    loadHistory(true);
+    const t = window.setTimeout(() => loadHistory(true), 700);
+    const interval = window.setInterval(() => loadHistory(true), 5000);
+    let unlistenHist: (() => void) | null = null;
+    let unlistenPlay: (() => void) | null = null;
+    if (isTauriRuntime()) {
+      void listen("history-updated", () => loadHistory(true)).then((fn) => {
+        unlistenHist = fn;
+      });
+      void listen("playback-updated", () => loadHistory(true)).then((fn) => {
+        unlistenPlay = fn;
+      });
+    }
+    return () => {
+      window.clearTimeout(t);
+      window.clearInterval(interval);
+      unlistenHist?.();
+      unlistenPlay?.();
+    };
+  }, [tab, activeTrackId, nowPlaying?.track?.title, nowPlaying?.is_playing, loadHistory]);
 
   const rangedHistory = useMemo(() => {
     if (rangeFilter === "all") return history;
@@ -89,11 +121,35 @@ export const HistoryView: React.FC<Props> = ({
   }, [history, rangeFilter]);
 
   const stats = useMemo(() => {
-    const totalPlays = rangedHistory.length;
-    const totalMs = rangedHistory.reduce((acc, h) => acc + (h.track.duration_ms || 180_000), 0);
-    const totalMins = Math.round(totalMs / 60_000);
+    const liveTrack = nowPlaying?.track ?? null;
+    const liveAlreadyLogged =
+      liveTrack &&
+      history[0] &&
+      history[0].track.title.toLowerCase() === liveTrack.title.toLowerCase() &&
+      history[0].track.artist.toLowerCase() === liveTrack.artist.toLowerCase();
+    const effectiveList: HistoryEntry[] =
+      liveTrack && nowPlaying?.is_playing && !liveAlreadyLogged
+        ? [{ track: liveTrack, played_at_epoch: Math.floor(Date.now() / 1000) }, ...rangedHistory]
+        : rangedHistory;
+
+    const totalPlays = effectiveList.length;
+    const baseMs = effectiveList.reduce((acc, h, idx) => {
+      if (idx === 0 && liveTrack && h.track.title.toLowerCase() === liveTrack.title.toLowerCase() && nowPlaying?.is_playing) {
+        return acc + Math.max(liveProgressMs, 1000);
+      }
+      return acc + (h.track.duration_ms || 180_000);
+    }, 0);
+    const totalSecs = Math.floor(baseMs / 1000);
+    const totalMins = Math.floor(totalSecs / 60);
     const hours = Math.floor(totalMins / 60);
     const mins = totalMins % 60;
+    const secs = totalSecs % 60;
+    const liveTimeLabel =
+      hours > 0
+        ? `${hours}h ${mins}m`
+        : mins > 0
+          ? `${mins}m ${String(secs).padStart(2, "0")}s`
+          : `${secs}s`;
 
     const bySource = { spotify_api: 0, youtube: 0, local: 0 };
     const artistMap = new Map<string, number>();
@@ -102,9 +158,9 @@ export const HistoryView: React.FC<Props> = ({
     const hourly = new Array<number>(24).fill(0);
     const activeDays = new Set<string>();
 
-    for (const h of rangedHistory) {
+    for (const h of effectiveList) {
       if (h.track.source === "spotify_api") bySource.spotify_api += 1;
-      else if (h.track.source === "youtube") bySource.youtube += 1;
+      else if (h.track.source === "youtube" || h.track.source === "deezer") bySource.youtube += 1;
       else bySource.local += 1;
 
       const artist = h.track.artist || "Desconocido";
@@ -132,6 +188,9 @@ export const HistoryView: React.FC<Props> = ({
 
     // Streak across full history
     const allDays = new Set(history.map((h) => dayKey(h.played_at_epoch)));
+    if (liveTrack && nowPlaying?.is_playing) {
+      allDays.add(dayKey(Math.floor(Date.now() / 1000)));
+    }
     let streakDays = 0;
     const cursor = new Date();
     for (let i = 0; i < 365; i++) {
@@ -140,7 +199,6 @@ export const HistoryView: React.FC<Props> = ({
         streakDays += 1;
         cursor.setDate(cursor.getDate() - 1);
       } else if (i === 0) {
-        // Allow yesterday if nothing played yet today
         cursor.setDate(cursor.getDate() - 1);
       } else {
         break;
@@ -154,7 +212,10 @@ export const HistoryView: React.FC<Props> = ({
       d.setDate(d.getDate() - offset);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
       const label = d.toLocaleDateString("es", { weekday: "short" });
-      const count = history.filter((h) => dayKey(h.played_at_epoch) === key).length;
+      let count = history.filter((h) => dayKey(h.played_at_epoch) === key).length;
+      if (offset === 0 && liveTrack && nowPlaying?.is_playing && !liveAlreadyLogged) {
+        count += 1;
+      }
       last7.push({ label, count });
     }
 
@@ -168,7 +229,7 @@ export const HistoryView: React.FC<Props> = ({
 
     return {
       totalPlays,
-      timeLabel: hours > 0 ? `${hours}h ${mins}m` : `${mins} min`,
+      timeLabel: liveTimeLabel,
       streakDays,
       uniqueArtists: artistMap.size,
       uniqueTracks: trackMap.size,
@@ -184,7 +245,7 @@ export const HistoryView: React.FC<Props> = ({
       last7,
       maxWeek,
     };
-  }, [rangedHistory, history]);
+  }, [rangedHistory, history, nowPlaying?.track, nowPlaying?.is_playing, liveProgressMs]);
 
   const handleCopyWrapped = async () => {
     const topArt = stats.topArtists[0]?.[0] ?? "—";
@@ -364,6 +425,32 @@ export const HistoryView: React.FC<Props> = ({
 
       {tab === "stats" && (
         <div className="stats-dashboard">
+          {nowPlaying?.track && (
+            <div className="wrapped-live-card">
+              <div className="track-art">
+                {nowPlaying.track.cover_url ? (
+                  <img src={nowPlaying.track.cover_url} alt={nowPlaying.track.title} />
+                ) : (
+                  <Radio size={18} color="var(--accent)" />
+                )}
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "var(--accent)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+                  <span className="wrapped-live-dot" />
+                  {nowPlaying.is_playing ? "Escuchando en vivo · Actualización en tiempo real" : "En pausa"}
+                </div>
+                <div className="track-title">{nowPlaying.track.title}</div>
+                <div className="track-sub">
+                  {nowPlaying.track.artist} · {nowPlaying.device_name || nowPlaying.source}
+                </div>
+              </div>
+              <div style={{ fontFamily: "var(--font-mono)", fontSize: 13, color: "var(--ink-primary)", flexShrink: 0 }}>
+                {formatMs(liveProgressMs)}
+                {nowPlaying.duration_ms > 0 ? ` / ${formatMs(nowPlaying.duration_ms)}` : " · LIVE"}
+              </div>
+            </div>
+          )}
+
           <div className="pill-tabs" style={{ marginBottom: 0 }}>
             {(
               [
