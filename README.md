@@ -21,6 +21,9 @@ Cualquier persona con cuenta de GitHub puede proponer un cambio desde un fork, s
 - **Fondos personalizados:** selección de video, GIF o imagen local, más fondos ambientales generados a partir de la portada.
 - **Audio y visualización:** ecualizador de 10 bandas con presets, visualizador y modos de desenfoque, tinte, oscurecimiento y Zen.
 - **Integración de Windows:** lectura de la sesión multimedia del sistema (SMTC) y controles de reproducción cuando Spotify Desktop está activo.
+- **Cola unificada y recomendaciones:** cola única para Spotify, YouTube Music, música local y servidores (reordenable y persistente), mezcla "Para ti" y mixes por artista generados desde tu historial.
+- **Sin conexión e importación:** descargas de YouTube Music a `Música/Rustify`, importación de playlists públicas de Spotify por enlace (sin iniciar sesión), CSV (Exportify/TuneMyMusic) y .M3U, y reanudación de la última sesión.
+- **Modo inmersivo:** reproductor a pantalla completa con letras sincronizadas que también funciona en ventana, con minimizar, maximizar y pantalla completa real (F11).
 
 Algunas funciones dependen de Spotify Desktop, una sesión de Spotify válida o de tener Wallpaper Engine instalado y en ejecución.
 
@@ -75,8 +78,8 @@ bun run tauri dev
 ## Configuración de Spotify
 
 1. Obtén tu clave personal de [Spotify Soloist](https://developer.spotify.com/documentation/soloist) y el **Client ID** de tu aplicación personal en el [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) (con la Redirect URI `http://127.0.0.1:5173/callback`).
-2. En la pantalla inicial de Rustify, introduce ambos datos y pulsa **Iniciar sesión en Soloist y Biblioteca**: la aplicación iniciará el receptor Soloist y autorizará tu biblioteca y playlists de una sola vez, conservando la sesión entre reinicios.
-3. Si es la primera vez en esa red y el dispositivo aún no está emparejado, selecciona **Rustify Soloist** en la lista de dispositivos de Spotify (o pulsa **Vincular Soloist automáticamente**).
+2. En la pantalla inicial de Rustify, introduce ambos datos y pulsa **Iniciar sesión en Soloist y Biblioteca**: la aplicación iniciará el receptor Soloist y autorizará tu biblioteca y playlists de una sola vez. La sesión se guarda: en los siguientes arranques Rustify entra directamente y reinicia Soloist en segundo plano.
+3. Rustify se activa solo como dispositivo de Spotify Connect al reproducir. Si es la primera vez en esa red y Soloist aún no está emparejado, selecciona **Rustify Soloist** una vez en la lista de dispositivos de Spotify (o pulsa **Vincular Soloist automáticamente**).
 
 ## Actualizaciones sin reinstalar
 

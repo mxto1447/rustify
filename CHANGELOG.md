@@ -1,5 +1,40 @@
 # Cambios
 
+## [2.2.0]
+
+Rediseño visual completo, sesión que ya no se pierde al reiniciar, Spotify Soloist integrado de verdad en la app, cola unificada entre todas las fuentes, recomendaciones "Para ti" según lo que escuchas, modo inmersivo con controles de ventana y nuevas funciones de Sonora (descargas sin conexión, importación sin login y reanudar sesión).
+
+### Novedades
+
+- **Nuevo diseño "Aurora Glass":** sistema de diseño con tokens de color, espaciado, radios y sombras coherentes; barra lateral, barra de título, dock, tarjetas, listas, modales, cola y ajustes rediseñados, con estados de foco/hover más claros y menos ruido visual.
+- **Sin iniciar sesión cada vez:** si ya guardaste tu clave de Soloist o tu sesión de Spotify, Rustify entra directamente y restaura la sesión en segundo plano. Una caída momentánea de Soloist ya no borra tus tokens ni te devuelve al asistente de inicio.
+- **Spotify Soloist integrado:**
+  - Rustify se convierte solo en el dispositivo activo con el comando nativo `activate` de Soloist: ya no hace falta abrir la app de Spotify para elegir "Rustify Soloist".
+  - Indicador de estado en la barra de título (iniciando, vinculando, listo, error) con la **calidad real de audio** (`Lossless 24-bit`, `Muy alta 320k`…) leída de `audio_quality`.
+  - Vigilante (watchdog) que reinicia Soloist automáticamente si se cierra, reconexión del WebSocket con reintentos y cola de Spotify actualizada en vivo con el evento `queue_changed`.
+- **Cola unificada:** "Añadir a la cola" y "Reproducir a continuación" funcionan con Spotify, YouTube Music, música local, Subsonic, Jellyfin y Deezer. La cola se puede reordenar, vaciar, guardar como playlist, se conserva entre reinicios y tiene prioridad sobre la playlist/radio en curso (también cuando el motor es Soloist).
+- **Recomendaciones "Para ti":** mezcla personalizada en Inicio generada a partir de tu historial (con más peso a lo reciente, sin repetir lo ya escuchado y variando artistas) y **"Tus mixes"**: radios infinitas de tus artistas más escuchados.
+- **Modo inmersivo con controles de ventana:** el reproductor a pantalla completa ya no fuerza la pantalla completa de Windows; puedes **minimizar, maximizar/restaurar, alternar pantalla completa real (F11) y cerrar** sin salir del modo, y arrastrar la ventana desde la barra superior. Rustify recuerda si prefieres abrirlo en pantalla completa.
+- **Funciones de Sonora:**
+  - **Descargas sin conexión** de YouTube Music (clic derecho → "Descargar sin conexión") reutilizando el spooler en RAM; se guardan en `Música/Rustify` y aparecen en tu biblioteca local.
+  - **Importar playlists públicas de Spotify sin iniciar sesión** pegando el enlace (también editoriales `37i9…` y álbumes) e **importar CSV** de Exportify/TuneMyMusic.
+  - **Reanudar donde lo dejaste:** Rustify recuerda la última canción, la posición y la cola y te ofrece continuar al abrir la app.
+  - "Iniciar radio" ahora funciona con cualquier fuente (local, servidores, Deezer) usando YouTube Music como semilla.
+
+### Correcciones
+
+- Al terminar una canción de Subsonic, Jellyfin o Deezer ya no salta a tu música local: continúa con su propia cola.
+- "Anterior" en Subsonic/Jellyfin/Deezer ya no envía el comando a Spotify, y en todas las fuentes locales reinicia la canción si llevas más de 3 segundos.
+- El modo aleatorio ya no puede repetir la canción actual como "siguiente".
+- "Añadir a la cola" con pistas locales o de servidores ya no falla llamando a la API de Spotify.
+- La calidad de stream de Soloist nunca se rellenaba; ahora se muestra correctamente.
+
+### Limpieza
+
+- Quitados de la barra de título el chip "v2", el botón de atajos (sigue disponible con `?`) y el botón duplicado de Widget Island (accesible desde el mini-reproductor y el modo inmersivo).
+- Eliminado código muerto del backend (`invalidate_stream_cache`, `fetch_lyrics`) y una propiedad de secreto de cliente sin uso en Ajustes.
+- Eliminados identificadores personales de los datos de demostración del modo vista previa.
+
 ## [2.1.2]
 
 Correcciones clave tras pruebas en vivo: minimizado nativo en pantalla completa, Radio de YouTube Music resiliente con fallback, proxy dedicado para Radio en vivo (sin cortes ni `.pls`/`.m3u` rotos), corrección de portadas gigantes en Proveedores/Radio y estadísticas Wrapped actualizadas en tiempo real y en vivo.
