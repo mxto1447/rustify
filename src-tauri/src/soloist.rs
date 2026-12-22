@@ -107,6 +107,7 @@ pub struct SoloistManager {
     http: Client,
     accent_cache: Arc<Mutex<HashMap<String, RgbColor>>>,
     app_handle: Arc<Mutex<Option<tauri::AppHandle>>>,
+    starting: AtomicBool,
 }
 
 static CACHED_SOLOIST_EXE: RwLock<Option<PathBuf>> = RwLock::new(None);
@@ -475,6 +476,22 @@ pub fn parse_soloist_item(entity: &Value) -> Option<TrackInfo> {
     })
 }
 
+pub fn format_audio_quality(quality: &Value) -> Option<String> {
+    let tier = quality["tier"].as_str()?;
+    let label = match tier {
+        "lossless" => match quality["source_bit_depth"].as_u64() {
+            Some(bits) => format!("Lossless {}-bit", bits),
+            None => "Lossless".to_string(),
+        },
+        "very_high" => "Muy alta 320k".to_string(),
+        "high" => "Alta 160k".to_string(),
+        "normal" => "Normal 96k".to_string(),
+        "low" => "Baja 24k".to_string(),
+        _ => return None,
+    };
+    Some(label)
+}
+
 pub fn parse_soloist_playback_state(
     state: &Value,
     accent: RgbColor,
@@ -583,6 +600,7 @@ impl SoloistManager {
             http,
             accent_cache: Arc::new(Mutex::new(HashMap::new())),
             app_handle: Arc::new(Mutex::new(None)),
+            starting: AtomicBool::new(false),
         })
     }
 
@@ -750,7 +768,7 @@ impl SoloistManager {
         self.status("").await
     }
 
-    pub async fn start(
+    async fn start_inner(
         self: &Arc<Self>,
         api_key: &str,
         custom_exe: &str,
@@ -916,6 +934,9 @@ impl SoloistManager {
                                         let mut st = snap_for_loop.lock().await;
                                         let prev = st.paired;
                                         st.paired = logged;
+                                        if let Some(act) = val["is_active"].as_bool() {
+                                            st.is_active = act;
+                                        }
                                         prev
                                     };
                                     if logged {
@@ -931,9 +952,14 @@ impl SoloistManager {
                                         if let Some(act) = val["is_active"].as_bool() {
                                             st.is_active = act;
                                         }
+                                        if let Some(q) = format_audio_quality(&val["audio_quality"]) {
+                                            st.stream_quality = Some(q);
+                                        }
                                         st.last_state_json = Some(val);
                                     }
                                     Self::emit_event(&app_for_loop, "playback-updated").await;
+                                } else if kind == "queue_changed" {
+                                    Self::emit_event(&app_for_loop, "queue-updated").await;
                                 } else if matches!(
                                     kind,
                                     "track_changed"
@@ -950,15 +976,23 @@ impl SoloistManager {
                             Err(_) => {
                                 snap_for_loop.lock().await.paired = false;
                                 Self::emit_event(&app_for_loop, "soloist-updated").await;
-                                tokio::time::sleep(Duration::from_millis(500)).await;
-                                if *stop_rx.borrow() {
-                                    break;
+                                // Retry with backoff instead of giving up after a single failed reconnect,
+                                // so a brief Soloist hiccup never silently drops the integration.
+                                let mut reconnected = false;
+                                for attempt in 0..8u64 {
+                                    tokio::time::sleep(Duration::from_millis(400 * (attempt + 1))).await;
+                                    if *stop_rx.borrow() {
+                                        break;
+                                    }
+                                    if let Ok(reconn) = ws_connect(ws_port).await {
+                                        sock = reconn;
+                                        let _ = ws_send_command(&mut sock, json!({"command": "get_auth_state"})).await;
+                                        let _ = ws_send_command(&mut sock, json!({"command": "get_state"})).await;
+                                        reconnected = true;
+                                        break;
+                                    }
                                 }
-                                if let Ok(reconn) = ws_connect(ws_port).await {
-                                    sock = reconn;
-                                    let _ = ws_send_command(&mut sock, json!({"command": "get_auth_state"})).await;
-                                    let _ = ws_send_command(&mut sock, json!({"command": "get_state"})).await;
-                                } else {
+                                if !reconnected {
                                     break;
                                 }
                             }
@@ -1057,7 +1091,38 @@ impl SoloistManager {
             Some(u) if !u.trim().is_empty() => json!({"command": "play", "uri": u.trim()}),
             _ => json!({"command": "play"}),
         };
+        // Become the active Spotify Connect device ourselves, so playback never requires
+        // opening the Spotify app to pick "Rustify Soloist" from the device list.
+        if !self.snapshot.lock().await.is_active {
+            let _ = self.activate().await;
+        }
         self.send_fast_command(payload).await
+    }
+
+    pub async fn activate(&self) -> Result<(), String> {
+        self.send_fast_command(json!({"command": "activate"})).await?;
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            if self.snapshot.lock().await.is_active {
+                return Ok(());
+            }
+        }
+        Err("Soloist no pudo convertirse en el dispositivo activo.".to_string())
+    }
+
+    pub fn is_starting(&self) -> bool {
+        self.starting.load(Ordering::SeqCst)
+    }
+
+    pub async fn start(
+        self: &Arc<Self>,
+        api_key: &str,
+        custom_exe: &str,
+    ) -> Result<SoloistStatus, String> {
+        self.starting.store(true, Ordering::SeqCst);
+        let result = self.start_inner(api_key, custom_exe).await;
+        self.starting.store(false, Ordering::SeqCst);
+        result
     }
 
     pub async fn pause(&self) -> Result<(), String> {
@@ -1226,6 +1291,24 @@ impl SoloistManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_documented_audio_quality_tiers() {
+        assert_eq!(
+            format_audio_quality(&json!({"tier": "lossless", "source_bit_depth": 24})).as_deref(),
+            Some("Lossless 24-bit")
+        );
+        assert_eq!(
+            format_audio_quality(&json!({"tier": "lossless", "source_bit_depth": null})).as_deref(),
+            Some("Lossless")
+        );
+        assert_eq!(
+            format_audio_quality(&json!({"tier": "very_high"})).as_deref(),
+            Some("Muy alta 320k")
+        );
+        assert_eq!(format_audio_quality(&json!({"tier": "unknown"})), None);
+        assert_eq!(format_audio_quality(&Value::Null), None);
+    }
 
     #[test]
     fn parses_documented_soloist_decorations_playback_state() {

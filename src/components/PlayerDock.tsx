@@ -57,6 +57,7 @@ interface Props {
   onToggleLike: () => void;
   onToggleLyrics: () => void;
   onToggleQueue: () => void;
+  userQueueCount?: number;
   onOpenDevices: () => void;
   onOpenWallpaper: () => void;
   onOpenJam?: () => void;
@@ -95,6 +96,7 @@ const PlayerDockInner: React.FC<Props> = ({
   onToggleLike,
   onToggleLyrics,
   onToggleQueue,
+  userQueueCount = 0,
   onOpenDevices,
   onOpenWallpaper,
   onOpenJam,
@@ -385,11 +387,13 @@ const PlayerDockInner: React.FC<Props> = ({
 
         <button
           type="button"
-          className={`icon-btn ${queueOpen ? "active" : ""}`}
+          className={`icon-btn queue-btn ${queueOpen ? "active" : ""}`}
           onClick={onToggleQueue}
-          title="Cola de reproducción (Q)"
+          aria-label="Cola de reproducción"
+          title={userQueueCount > 0 ? `Cola de reproducción · ${userQueueCount} en tu cola (Q)` : "Cola de reproducción (Q)"}
         >
           <ListMusic size={15} />
+          {userQueueCount > 0 && <span className="queue-count-badge">{userQueueCount > 99 ? "99+" : userQueueCount}</span>}
         </button>
 
         <div className="sleep-timer-wrap" ref={toolsRef}>

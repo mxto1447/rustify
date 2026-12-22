@@ -969,16 +969,6 @@ pub async fn translate_lyrics_lines(
     Ok(translated)
 }
 
-#[allow(dead_code)]
-pub async fn fetch_lyrics(
-    artist: &str,
-    track: &str,
-    album: Option<&str>,
-    duration_ms: Option<u64>,
-) -> Result<LyricsResponse, String> {
-    fetch_lyrics_with_local_path(artist, track, album, duration_ms, None).await
-}
-
 pub async fn fetch_lyrics_with_local_path(
     artist: &str,
     track: &str,

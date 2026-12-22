@@ -47,7 +47,6 @@ const THEME_SWATCHES: { id: string; label: string; color: string; bg: string }[]
 interface Props {
   settings: AppSettings;
   clientId: string;
-  clientSecret: string;
   redirectUri: string;
   spotifyConnected: boolean;
   spotifyUser: string | null;

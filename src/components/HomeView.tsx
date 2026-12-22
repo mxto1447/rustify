@@ -15,6 +15,7 @@ import {
   Youtube,
 } from "lucide-react";
 import { formatMs } from "../api";
+import { ForYouShelf } from "./ForYouShelf";
 import type {
   PlaylistSummary,
   RecentPlaylistEntry,
@@ -48,6 +49,7 @@ interface Props {
   onOpenSettings: () => void;
   onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
+  onStartRadio: (track: TrackInfo) => void;
   onTrackContextMenu?: (track: TrackInfo, e: React.MouseEvent) => void;
 }
 
@@ -76,6 +78,7 @@ const HomeViewInner: React.FC<Props> = ({
   onOpenSettings,
   onOpenArtist,
   onOpenAlbum,
+  onStartRadio,
   onTrackContextMenu,
 }) => {
   const greeting = (() => {
@@ -267,6 +270,16 @@ const HomeViewInner: React.FC<Props> = ({
         </section>
       )}
 
+      {/* Personalized recommendations built from the local listening history */}
+      <ForYouShelf
+        spotifyConnected={spotifyConnected}
+        activeTrackId={activeTrackId}
+        onPlayTrack={onPlayTrack}
+        onAddToQueue={onAddToQueue}
+        onStartRadio={onStartRadio}
+        onTrackContextMenu={onTrackContextMenu}
+      />
+
       {/* Recently Played Playlists (Spotify + YouTube Music, live-updated) */}
       {recentPlaylists.length > 0 && (
         <section className="home-section">
@@ -425,16 +438,14 @@ const HomeViewInner: React.FC<Props> = ({
                     >
                       <Play size={14} fill="currentColor" />
                     </button>
-                    {tr.source === "spotify_api" && (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="Añadir a la cola"
-                        onClick={() => onAddToQueue(tr)}
-                      >
-                        <ListPlus size={15} />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Añadir a la cola"
+                      onClick={() => onAddToQueue(tr)}
+                    >
+                      <ListPlus size={15} />
+                    </button>
                   </div>
                 </div>
               );

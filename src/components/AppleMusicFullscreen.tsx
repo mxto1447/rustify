@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Disc3,
+  Expand,
   Heart,
   Image,
   ListMusic,
+  Maximize2,
   Mic2,
   Minimize2,
   Minus,
@@ -14,12 +16,15 @@ import {
   Radio,
   Repeat,
   Repeat1,
+  Shrink,
   Shuffle,
   SkipBack,
   SkipForward,
+  Square,
   Volume2,
   VolumeX,
   Wallpaper,
+  X,
 } from "lucide-react";
 import { formatMs } from "../api";
 import { usePlaybackProgress } from "../playbackProgressStore";
@@ -33,8 +38,13 @@ interface Props {
   romanizationEnabled: boolean;
   lyricsOffsetMs?: number;
   spotifyConnected: boolean;
+  isOsFullscreen?: boolean;
+  isMaximized?: boolean;
   onClose: () => void;
   onMinimizeWindow?: () => void;
+  onToggleMaximize?: () => void;
+  onToggleOsFullscreen?: () => void;
+  onCloseWindow?: () => void;
   onSwitchToIsland?: () => void;
   onChangeLyricsOffset?: (ms: number) => void;
   onToggleRomanization: () => void;
@@ -57,8 +67,13 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
   romanizationEnabled,
   lyricsOffsetMs = 0,
   spotifyConnected,
+  isOsFullscreen = false,
+  isMaximized = false,
   onClose,
   onMinimizeWindow,
+  onToggleMaximize,
+  onToggleOsFullscreen,
+  onCloseWindow,
   onSwitchToIsland,
   onChangeLyricsOffset,
   onToggleRomanization,
@@ -186,8 +201,11 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
       )}
 
       {/* Top floating bar */}
-      <header className={`am-topbar ${controlsVisible ? "visible" : "hidden"}`}>
-        <div className="am-source-pill">
+      <header
+        className={`am-topbar ${controlsVisible ? "visible" : "hidden"}`}
+        data-tauri-drag-region
+      >
+        <div className="am-source-pill" data-tauri-drag-region>
           <Radio size={12} />
           <span>{sourceLabel}</span>
         </div>
@@ -296,20 +314,6 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
             </button>
           )}
 
-          {onMinimizeWindow && (
-            <button
-              type="button"
-              className="am-icon-pill"
-              onClick={(e) => {
-                e.stopPropagation();
-                onMinimizeWindow();
-              }}
-              title="Minimizar ventana"
-            >
-              <Minus size={15} />
-            </button>
-          )}
-
           <button
             type="button"
             className="am-icon-pill"
@@ -317,11 +321,44 @@ export const AppleMusicFullscreen: React.FC<Props> = ({
               e.stopPropagation();
               onClose();
             }}
-            title="Salir (Esc)"
+            title="Salir del modo inmersivo (Esc)"
           >
             <Minimize2 size={15} />
             <span>Salir</span>
           </button>
+
+          <div className="am-window-controls" onClick={(e) => e.stopPropagation()}>
+            {onMinimizeWindow && (
+              <button type="button" className="am-win-btn" onClick={onMinimizeWindow} title="Minimizar">
+                <Minus size={15} />
+              </button>
+            )}
+            {onToggleMaximize && (
+              <button
+                type="button"
+                className="am-win-btn"
+                onClick={onToggleMaximize}
+                title={isMaximized && !isOsFullscreen ? "Restaurar" : "Maximizar"}
+              >
+                {isMaximized && !isOsFullscreen ? <Maximize2 size={13} /> : <Square size={12} />}
+              </button>
+            )}
+            {onToggleOsFullscreen && (
+              <button
+                type="button"
+                className={`am-win-btn ${isOsFullscreen ? "active" : ""}`}
+                onClick={onToggleOsFullscreen}
+                title={isOsFullscreen ? "Salir de pantalla completa (F11)" : "Pantalla completa (F11)"}
+              >
+                {isOsFullscreen ? <Shrink size={14} /> : <Expand size={14} />}
+              </button>
+            )}
+            {onCloseWindow && (
+              <button type="button" className="am-win-btn close" onClick={onCloseWindow} title="Cerrar">
+                <X size={15} />
+              </button>
+            )}
+          </div>
         </div>
       </header>
 

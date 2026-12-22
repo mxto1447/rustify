@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { hasSpotifySession } from "./session";
+import { hasSavedSpotifySetup } from "./session";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize, PhysicalSize } from "@tauri-apps/api/window";
 import {
   api,
+  formatMs,
   isTauriRuntime,
   jellyfinStreamUrl,
   mediaFileUrl,
@@ -14,6 +15,17 @@ import {
 } from "./api";
 import { audioEngine } from "./audioEngine";
 import { getPlaybackProgressMs, setPlaybackProgressMs } from "./playbackProgressStore";
+import {
+  dequeue,
+  enqueue,
+  enqueueNext,
+  loadUserQueue,
+  moveQueueItem,
+  pickNextIndex,
+  removeQueueItem,
+  saveUserQueue,
+  type UserQueueItem,
+} from "./queue";
 import rustifyLogo from "./assets/rustify-logo.png";
 import { AddToYtmPlaylistModal } from "./components/AddToYtmPlaylistModal";
 import { AlbumView } from "./components/AlbumView";
@@ -170,6 +182,15 @@ export default function App() {
     typeof document !== "undefined" ? document.hasFocus() : true
   );
   const isForeground = isVisible && isFocused;
+  const [wizardForced, setWizardForced] = useState(false);
+  const hasSavedSetup = hasSavedSpotifySetup({
+    soloistApiKey: settings.soloist_api_key,
+    spotifyConnected,
+    builtinReady,
+    soloistStatus,
+  });
+  const hasSavedSetupRef = useRef(hasSavedSetup);
+  hasSavedSetupRef.current = hasSavedSetup;
   const lastSyncEpochRef = useRef<number>(Date.now());
   const lastBaseProgressRef = useRef<number>(0);
 
@@ -191,6 +212,8 @@ export default function App() {
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
 
   const [localTracks, setLocalTracks] = useState<TrackInfo[]>([]);
+  const localTracksRef = useRef<TrackInfo[]>(localTracks);
+  localTracksRef.current = localTracks;
   const [localActiveTrack, setLocalActiveTrack] = useState<TrackInfo | null>(null);
   const [ytmQueue, setYtmQueue] = useState<TrackInfo[]>([]);
   const [ytmQueueMode, setYtmQueueMode] = useState<"radio" | "playlist" | "album">("radio");
@@ -278,6 +301,25 @@ export default function App() {
   const [queueOpen, setQueueOpen] = useState(false);
   const [queueLoading, setQueueLoading] = useState(false);
   const [queue, setQueue] = useState<QueueState>({ currently_playing: null, queue: [] });
+  const [queueTick, setQueueTick] = useState(0);
+  const [userQueue, setUserQueueState] = useState<UserQueueItem[]>(() => loadUserQueue());
+  const userQueueRef = useRef<UserQueueItem[]>(userQueue);
+  const setUserQueue = useCallback((updater: (prev: UserQueueItem[]) => UserQueueItem[]) => {
+    const next = updater(userQueueRef.current);
+    userQueueRef.current = next;
+    setUserQueueState(next);
+    saveUserQueue(next);
+  }, []);
+  const playFromUserQueueRef = useRef<() => Promise<boolean>>(async () => false);
+  // Context to return to once the user queue is drained (playlist/radio/local folder/Spotify).
+  const resumeContextRef = useRef<
+    | { kind: "list"; upcoming: TrackInfo[] }
+    | { kind: "local"; after: TrackInfo }
+    | { kind: "spotify" }
+    | null
+  >(null);
+  const playingFromQueueRef = useRef(false);
+  const resumeContextAfterQueueRef = useRef<() => Promise<boolean>>(async () => false);
 
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [devicesLoading, setDevicesLoading] = useState(false);
@@ -294,24 +336,114 @@ export default function App() {
 
   const appleFullscreenRef = useRef(appleFullscreen);
   appleFullscreenRef.current = appleFullscreen;
+  const [osFullscreen, setOsFullscreen] = useState(false);
+  const [windowMaximized, setWindowMaximized] = useState(false);
 
+  const refreshWindowFlags = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const win = getCurrentWindow();
+      const [fs, max] = await Promise.all([win.isFullscreen(), win.isMaximized()]);
+      setOsFullscreen(fs);
+      setWindowMaximized(max);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // The immersive player is a view mode, not an OS state: it opens inside the current window
+  // (windowed, maximized or fullscreen) and remembers whether the user prefers real fullscreen.
   const toggleAppleFullscreen = useCallback(async (next?: boolean) => {
     const target = typeof next === "boolean" ? next : !appleFullscreenRef.current;
     restoreFullscreenOnFocusRef.current = false;
     setAppleFullscreen(target);
-    if (isTauriRuntime()) {
-      try {
-        await getCurrentWindow().setFullscreen(target);
-      } catch {
-        // ignore
+    if (!isTauriRuntime()) return;
+    try {
+      const win = getCurrentWindow();
+      if (target) {
+        if (localStorage.getItem("rustify_immersive_os_fullscreen") === "1") {
+          await win.setFullscreen(true);
+        }
+      } else if (await win.isFullscreen()) {
+        await win.setFullscreen(false);
       }
+    } catch {
+      // ignore
     }
+    void refreshWindowFlags();
+  }, [refreshWindowFlags]);
+
+  const handleToggleOsFullscreen = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const win = getCurrentWindow();
+      const next = !(await win.isFullscreen());
+      await win.setFullscreen(next);
+      if (appleFullscreenRef.current) {
+        localStorage.setItem("rustify_immersive_os_fullscreen", next ? "1" : "0");
+      }
+    } catch {
+      // ignore
+    }
+    void refreshWindowFlags();
+  }, [refreshWindowFlags]);
+
+  const handleToggleMaximizeWindow = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const win = getCurrentWindow();
+      if (await win.isFullscreen()) {
+        await win.setFullscreen(false);
+        if (appleFullscreenRef.current) {
+          localStorage.setItem("rustify_immersive_os_fullscreen", "0");
+        }
+        await new Promise((r) => window.setTimeout(r, 60));
+        await win.maximize();
+      } else {
+        await win.toggleMaximize();
+      }
+    } catch {
+      // ignore
+    }
+    void refreshWindowFlags();
+  }, [refreshWindowFlags]);
+
+  const handleCloseWindow = useCallback(() => {
+    if (isTauriRuntime()) void getCurrentWindow().close();
   }, []);
+
+  useEffect(() => {
+    if (!appleFullscreen || !isTauriRuntime()) return;
+    void refreshWindowFlags();
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void getCurrentWindow()
+      .onResized(() => void refreshWindowFlags())
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [appleFullscreen, refreshWindowFlags]);
 
   const restoreFullscreenAfterRef = useRef(0);
 
   const handleMinimizeFromFullscreen = useCallback(async () => {
     if (!isTauriRuntime()) return;
+    let wasFullscreen = false;
+    try {
+      wasFullscreen = await getCurrentWindow().isFullscreen();
+    } catch {
+      // ignore
+    }
+    if (!wasFullscreen) {
+      void getCurrentWindow().minimize().catch(() => {});
+      return;
+    }
     try {
       restoreFullscreenOnFocusRef.current = true;
       restoreFullscreenAfterRef.current = Date.now() + 1400;
@@ -568,12 +700,8 @@ export default function App() {
       const st = await api.soloistStatus();
       const wasPaired = soloistPairedRef.current;
       setSoloistStatus(st);
-      if (wasPaired && !hasSpotifySession(st)) {
-        setSpotifyConnected(false);
-        setSpotifyUser(null);
-        setSpotifyProduct(null);
-        void api.spotifyLogout().catch((e) => showToast(String(e)));
-      }
+      // A dropped WebSocket or a Soloist restart is transient: keep the saved Spotify session
+      // and let the backend watchdog reconnect instead of forcing a new login.
       if (st.paired && !wasPaired) {
         showToast("Spotify Soloist vinculado y listo");
       }
@@ -750,6 +878,7 @@ export default function App() {
     let unlistenWe: (() => void) | null = null;
     let unlistenSoloist: (() => void) | null = null;
     let unlistenPlayback: (() => void) | null = null;
+    let unlistenQueue: (() => void) | null = null;
     let unlistenUpdate: (() => void) | null = null;
     let unlistenTray: (() => void) | null = null;
     let unlistenJam: (() => void) | null = null;
@@ -807,6 +936,9 @@ export default function App() {
         });
         unlistenPlayback = await listen("playback-updated", () => {
           void syncNowPlaying();
+        });
+        unlistenQueue = await listen("queue-updated", () => {
+          setQueueTick((t) => t + 1);
         });
         unlistenUpdate = await listen<UpdateProgressEvent>("update-progress", (ev) => {
           setUpdateProgress(ev.payload);
@@ -878,6 +1010,7 @@ export default function App() {
       unlistenWe?.();
       unlistenSoloist?.();
       unlistenPlayback?.();
+      unlistenQueue?.();
       unlistenUpdate?.();
       unlistenTray?.();
       unlistenJam?.();
@@ -1129,19 +1262,43 @@ export default function App() {
         return;
       }
 
+      if (userQueueRef.current.length > 0) {
+        void playFromUserQueueRef.current();
+        return;
+      }
+      if (resumeContextRef.current) {
+        void resumeContextAfterQueueRef.current();
+        return;
+      }
+
+      if (
+        localActiveTrack.source === "subsonic" ||
+        localActiveTrack.source === "jellyfin" ||
+        localActiveTrack.source === "deezer"
+      ) {
+        const q = ytmQueueRef.current;
+        const idx = q.findIndex((t) => t.id === localActiveTrack.id);
+        const nextIdx = pickNextIndex(q.length, idx, isShuffle, repeatMode === "context");
+        if (nextIdx >= 0 && q[nextIdx] && q[nextIdx].id !== localActiveTrack.id) {
+          void handlePlayTrackRef.current(q[nextIdx], undefined, q.slice(nextIdx + 1));
+        } else {
+          setNowPlaying((p) => ({ ...p, is_playing: false }));
+        }
+        return;
+      }
+
+      if (localActiveTrack.source === "radio") return;
+
       if (localActiveTrack.source === "youtube") {
         const q = ytmQueueRef.current;
         if (q.length > 1 && mediaPort > 0) {
           const idx = q.findIndex((t) => t.id === localActiveTrack.id);
-          let nextIdx = -1;
-          if (isShuffle && q.length > 2) {
-            const candidates = q.map((_, i) => i).filter((i) => i !== idx);
-            nextIdx = candidates[Math.floor(Math.random() * candidates.length)] ?? -1;
-          } else if (idx >= 0 && idx + 1 < q.length) {
-            nextIdx = idx + 1;
-          } else if (repeatMode === "context" || ytmQueueModeRef.current === "radio") {
-            nextIdx = 0;
-          }
+          const nextIdx = pickNextIndex(
+            q.length,
+            idx,
+            isShuffle,
+            repeatMode === "context" || ytmQueueModeRef.current === "radio"
+          );
           if (nextIdx >= 0 && q[nextIdx]) {
             playYtmQueueTrack(q[nextIdx], q, nextIdx);
             return;
@@ -1169,9 +1326,7 @@ export default function App() {
 
       if (localTracks.length === 0) return;
       const idx = localTracks.findIndex((t) => t.id === localActiveTrack.id);
-      const nextIdx = isShuffle && localTracks.length > 1
-        ? Math.floor(Math.random() * localTracks.length)
-        : (idx + 1) % localTracks.length;
+      const nextIdx = pickNextIndex(localTracks.length, idx, isShuffle, true);
       const next = localTracks[nextIdx];
       if (next && next.local_path && mediaPort > 0) {
         localActiveTrackRef.current = next;
@@ -1188,6 +1343,28 @@ export default function App() {
     pushRecentTrackOptimistic,
     showToast,
   ]);
+
+  // When Spotify (Soloist / Connect) is the engine, hand over to Rustify's queue right before the song ends.
+  useEffect(() => {
+    if (
+      nowPlaying.source !== "spotify_api" ||
+      localActiveTrack ||
+      !nowPlaying.is_playing ||
+      userQueue.length === 0
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const dur = nowPlayingRef.current.duration_ms;
+      if (dur <= 0 || !nowPlayingRef.current.is_playing) return;
+      const est = lastBaseProgressRef.current + (Date.now() - lastSyncEpochRef.current);
+      if (dur - est < 1500) {
+        window.clearInterval(timer);
+        void playFromUserQueueRef.current();
+      }
+    }, 700);
+    return () => window.clearInterval(timer);
+  }, [nowPlaying.source, nowPlaying.is_playing, nowPlaying.track?.id, localActiveTrack, userQueue.length]);
 
   // Auto-fetch synced lyrics from LRCLIB whenever track changes
   useEffect(() => {
@@ -1260,6 +1437,7 @@ export default function App() {
       );
       setSoloistStatus(res.soloist_status);
       setSpotifyConnected(res.spotify_connected);
+      setWizardForced(false);
       setSpotifyUser(res.spotify_user);
       setSpotifyProduct(res.spotify_product);
       setRedirectUri(res.oauth_redirect_uri);
@@ -1365,6 +1543,7 @@ export default function App() {
         rtok.trim()
       );
       setSpotifyConnected(connected);
+      setWizardForced(false);
       setSpotifyUser(name);
       setSpotifyProduct(product);
       setSettings((prev) => ({
@@ -1409,7 +1588,82 @@ export default function App() {
     }
   }, [nowPlaying.source, nowPlaying.track, nowPlaying.is_playing, localActiveTrack, showToast]);
 
+  const sameSourceUpcoming = useCallback((next: TrackInfo): TrackInfo[] | undefined => {
+    const loc = localActiveTrackRef.current;
+    if (!loc || loc.source !== next.source || loc.source === "local") return undefined;
+    const q = ytmQueueRef.current;
+    const idx = q.findIndex((t) => t.id === loc.id);
+    const rest = idx >= 0 ? q.slice(idx + 1) : [];
+    return rest.length > 0 && rest.every((t) => t.source === next.source) ? rest : undefined;
+  }, []);
+
+  // Tracks queued by the user always play before the current context continues.
+  const playFromUserQueue = useCallback(async (): Promise<boolean> => {
+    const [track, rest] = dequeue(userQueueRef.current);
+    if (!track) return false;
+    setUserQueue(() => rest);
+    const upcoming = sameSourceUpcoming(track);
+    if (!upcoming && !resumeContextRef.current) {
+      const loc = localActiveTrackRef.current;
+      if (loc && loc.source === "local") {
+        resumeContextRef.current = { kind: "local", after: loc };
+      } else if (loc && loc.source !== "radio") {
+        const q = ytmQueueRef.current;
+        const idx = q.findIndex((t) => t.id === loc.id);
+        const ctx = idx >= 0 ? q.slice(idx + 1) : [];
+        if (ctx.length > 0) resumeContextRef.current = { kind: "list", upcoming: ctx };
+      } else if (!loc && nowPlayingRef.current.source === "spotify_api" && nowPlayingRef.current.track) {
+        resumeContextRef.current = { kind: "spotify" };
+      }
+    }
+    playingFromQueueRef.current = true;
+    try {
+      await handlePlayTrackRef.current(
+        track,
+        upcoming ? undefined : track.source === "youtube" && !resumeContextRef.current ? "ytm:radio" : undefined,
+        upcoming
+      );
+    } finally {
+      playingFromQueueRef.current = false;
+    }
+    return true;
+  }, [sameSourceUpcoming, setUserQueue]);
+  playFromUserQueueRef.current = playFromUserQueue;
+
+  const resumeContextAfterQueue = useCallback(async (): Promise<boolean> => {
+    const ctx = resumeContextRef.current;
+    if (!ctx || userQueueRef.current.length > 0) return false;
+    resumeContextRef.current = null;
+    if (ctx.kind === "spotify") {
+      audioEngine.pause();
+      localActiveTrackRef.current = null;
+      setLocalActiveTrack(null);
+      await api.mediaControl("next").catch(() => {});
+      return true;
+    }
+    if (ctx.kind === "local") {
+      const list = localTracksRef.current;
+      const idx = list.findIndex((t) => t.id === ctx.after.id);
+      const next = list[idx + 1];
+      if (!next) return false;
+      await handlePlayTrackRef.current(next);
+      return true;
+    }
+    const [first, ...others] = ctx.upcoming;
+    if (!first) return false;
+    await handlePlayTrackRef.current(first, undefined, others.length > 0 ? others : undefined);
+    return true;
+  }, []);
+  resumeContextAfterQueueRef.current = resumeContextAfterQueue;
+
   const handleNext = useCallback(async () => {
+    if (userQueueRef.current.length > 0) {
+      await playFromUserQueue();
+      return;
+    }
+    if (resumeContextRef.current && (await resumeContextAfterQueue())) {
+      return;
+    }
     const loc = localActiveTrackRef.current;
     const port = mediaPortRef.current;
     if (
@@ -1419,10 +1673,7 @@ export default function App() {
       const q = ytmQueueRef.current;
       if (q.length > 1) {
         const idx = q.findIndex((t) => t.id === loc.id);
-        const nextIdx =
-          nowPlayingRef.current.shuffle && q.length > 2
-            ? Math.floor(Math.random() * q.length)
-            : (idx + 1) % q.length;
+        const nextIdx = pickNextIndex(q.length, idx, nowPlayingRef.current.shuffle, true);
         const next = q[nextIdx];
         if (next) {
           void handlePlayTrackRef.current(next, undefined, q.slice(nextIdx + 1));
@@ -1434,10 +1685,7 @@ export default function App() {
       const q = ytmQueueRef.current;
       if (q.length > 1) {
         const idx = q.findIndex((t) => t.id === loc.id);
-        const nextIdx =
-          nowPlayingRef.current.shuffle && q.length > 2
-            ? Math.floor(Math.random() * q.length)
-            : (idx + 1) % q.length;
+        const nextIdx = pickNextIndex(q.length, idx, nowPlayingRef.current.shuffle, true);
         const next = q[nextIdx];
         if (next) {
           playYtmQueueTrack(next, q, nextIdx);
@@ -1462,10 +1710,7 @@ export default function App() {
     }
     if (nowPlaying.source === "local" && localActiveTrack && localTracks.length > 0) {
       const idx = localTracks.findIndex((t) => t.id === localActiveTrack.id);
-      const nextIdx =
-        nowPlayingRef.current.shuffle && localTracks.length > 1
-          ? Math.floor(Math.random() * localTracks.length)
-          : (idx + 1) % localTracks.length;
+      const nextIdx = pickNextIndex(localTracks.length, idx, nowPlayingRef.current.shuffle, true);
       const next = localTracks[nextIdx];
       if (next?.local_path && mediaPort > 0) {
         localActiveTrackRef.current = next;
@@ -1485,12 +1730,35 @@ export default function App() {
     localActiveTrack,
     localTracks,
     mediaPort,
+    playFromUserQueue,
+    resumeContextAfterQueue,
     playYtmQueueTrack,
     pushRecentTrackOptimistic,
     showToast,
   ]);
 
   const handlePrev = useCallback(async () => {
+    const loc = localActiveTrackRef.current;
+    // Like every music player: "previous" first restarts the current song after 3 seconds.
+    if (loc && loc.source !== "radio" && audioEngine.getProgressMs() > 3000) {
+      audioEngine.seek(0);
+      setPlaybackProgressMs(0);
+      return;
+    }
+    if (
+      loc &&
+      (loc.source === "subsonic" || loc.source === "jellyfin" || loc.source === "deezer")
+    ) {
+      const q = ytmQueueRef.current;
+      const idx = q.findIndex((t) => t.id === loc.id);
+      if (idx > 0) {
+        void handlePlayTrackRef.current(q[idx - 1], undefined, q.slice(idx));
+      } else {
+        audioEngine.seek(0);
+      }
+      return;
+    }
+    if (loc?.source === "radio") return;
     if (nowPlaying.source === "youtube" && localActiveTrack && mediaPort > 0) {
       const q = ytmQueueRef.current;
       if (q.length > 1) {
@@ -1782,11 +2050,18 @@ export default function App() {
     }
   }, [spotifyConnected, soloistStatus?.paired, builtinReady]);
 
+  // Soloist pushes queue_changed events: keep the open drawer live without polling.
+  useEffect(() => {
+    if (queueTick > 0 && queueOpen) void refreshQueue();
+  }, [queueTick, queueOpen, refreshQueue]);
+
   const handlePlayTrack = async (
     track: TrackInfo,
     contextUri?: string,
     upcoming?: TrackInfo[]
   ) => {
+    // Picking something manually replaces any context saved while the user queue was playing.
+    if (!playingFromQueueRef.current) resumeContextRef.current = null;
     // Record recent Spotify playlist immediately when playing from playlist context
     if (contextUri && contextUri.startsWith("spotify:playlist:")) {
       const plId = contextUri.replace("spotify:playlist:", "");
@@ -2064,21 +2339,36 @@ export default function App() {
           await handlePlayTrackRef.current(track, "ytm:radio", radioTracks);
           return;
         }
-        const radioTracks = await api.spotifyGetRadio(
-          track.id,
-          track.artist_id,
-          track.artist
-        );
+        if (track.source === "spotify_api" && spotifyConnected) {
+          const radioTracks = await api
+            .spotifyGetRadio(track.id, track.artist_id, track.artist)
+            .catch(() => [] as TrackInfo[]);
+          if (radioTracks.length > 0) {
+            await handlePlayTrackRef.current(radioTracks[0], undefined, radioTracks.slice(1));
+            return;
+          }
+        }
+        // Any other source (local, Subsonic, Jellyfin, Deezer…) gets a YouTube Music radio seeded by title.
+        const found = await api.ytmSearch(`${track.artist} ${track.title}`);
+        const seed = found?.tracks?.[0];
+        if (!seed) {
+          showToast("No se encontraron pistas similares para la radio.");
+          return;
+        }
+        const radioTracks = await api.ytmGetRadio(seed.id, seed.artist, seed.title);
         if (radioTracks.length === 0) {
           showToast("No se encontraron pistas similares para la radio.");
           return;
         }
-        await handlePlayTrackRef.current(radioTracks[0], undefined, radioTracks.slice(1));
+        setYtmQueueMode("radio");
+        setYtmRadioSeed(seed);
+        showToast(`Mix de ${track.artist || track.title} · ${radioTracks.length} pistas`);
+        await handlePlayTrackRef.current(seed, "ytm:radio", radioTracks);
       } catch (e) {
         showToast(String(e));
       }
     },
-    [showToast]
+    [showToast, spotifyConnected]
   );
 
   const handlePlaySpotifyPlaylist = useCallback(
@@ -2223,19 +2513,23 @@ export default function App() {
     [showToast]
   );
 
+  const spotifyEngineActive = () =>
+    !localActiveTrackRef.current && nowPlayingRef.current.source === "spotify_api";
+
   const handleAddToQueue = async (track: TrackInfo) => {
-    if (track.source === "youtube") {
-      setYtmQueue((prev) => [...prev, track]);
-      showToast(`Añadida a la cola de YouTube Music: ${track.title}`);
-      return;
+    // Spotify→Spotify keeps using the native Soloist/Connect queue so Spotify autoplay stays intact.
+    if (track.source === "spotify_api" && spotifyEngineActive() && track.uri.startsWith("spotify:track:")) {
+      try {
+        await api.spotifyAddToQueue(track);
+        void refreshQueue();
+        showToast(`Añadida a la cola: ${track.title}`);
+        return;
+      } catch {
+        // fall back to Rustify's own queue
+      }
     }
-    try {
-      await api.spotifyAddToQueue(track);
-      void refreshQueue();
-      showToast(`Añadida a la cola: ${track.title}`);
-    } catch (e) {
-      showToast(String(e));
-    }
+    setUserQueue((prev) => enqueue(prev, [track]));
+    showToast(`Añadida a la cola: ${track.title}`);
   };
 
   const refreshDevices = useCallback(async () => {
@@ -2263,7 +2557,7 @@ export default function App() {
   // Global keyboard shortcuts (Sonora navigation + media controls)
   const mutePrevVolRef = useRef(80);
   useEffect(() => {
-    if (!hasSpotifySession(soloistStatus) && !localActiveTrack && !guestMode) return;
+    if (!hasSavedSetup && !localActiveTrack && !guestMode) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const typing =
@@ -2311,6 +2605,12 @@ export default function App() {
           void toggleAppleFullscreen(false);
           return;
         }
+      }
+
+      if (e.key === "F11") {
+        e.preventDefault();
+        void handleToggleOsFullscreen();
+        return;
       }
 
       if (typing) return;
@@ -2384,7 +2684,8 @@ export default function App() {
     handleVolume,
     refreshQueue,
     toggleAppleFullscreen,
-    soloistStatus,
+    handleToggleOsFullscreen,
+    hasSavedSetup,
     localActiveTrack,
     guestMode,
     shortcutsOpen,
@@ -2585,8 +2886,13 @@ export default function App() {
       // ignore
     }
     setGuestMode(true);
-    setActiveTab("youtube");
-    showToast("Entraste en modo libre (YouTube Music, Local y Fondos)");
+    setWizardForced(false);
+    setActiveTab(hasSavedSetupRef.current ? "home" : "youtube");
+    showToast(
+      hasSavedSetupRef.current
+        ? "Sesión guardada restaurada"
+        : "Entraste en modo libre (YouTube Music, Local y Fondos)"
+    );
   }, [showToast]);
 
   const disableGuestModeForWizard = useCallback(() => {
@@ -2596,6 +2902,7 @@ export default function App() {
       // ignore
     }
     setGuestMode(false);
+    setWizardForced(true);
   }, []);
 
   const openTrackContextMenu = useCallback((track: TrackInfo, e: React.MouseEvent) => {
@@ -2604,24 +2911,100 @@ export default function App() {
 
   const handlePlayNextTrack = useCallback(
     (track: TrackInfo) => {
-      if (track.source === "youtube") {
-        setYtmQueue((prev) => {
-          const filtered = prev.filter((t) => t.id !== track.id);
-          const curIdx = localActiveTrackRef.current
-            ? filtered.findIndex((t) => t.id === localActiveTrackRef.current!.id)
-            : -1;
-          const next = [...filtered];
-          next.splice(curIdx >= 0 ? curIdx + 1 : 0, 0, track);
-          ytmQueueRef.current = next;
-          return next;
-        });
-        showToast(`Se reproducirá siguiente: ${track.title}`);
+      setUserQueue((prev) => enqueueNext(prev, [track]));
+      showToast(`Se reproducirá a continuación: ${track.title}`);
+    },
+    [setUserQueue, showToast]
+  );
+
+  const downloadingRef = useRef(new Set<string>());
+  const handleDownloadTrack = useCallback(
+    async (track: TrackInfo) => {
+      if (downloadingRef.current.has(track.id)) {
+        showToast(`Ya se está descargando: ${track.title}`);
         return;
       }
-      void handleAddToQueueRef.current(track);
+      downloadingRef.current.add(track.id);
+      showToast(`Descargando ${track.title}…`);
+      try {
+        const path = await api.ytmDownloadTrack(track);
+        const sep = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+        const dir = sep > 0 ? path.slice(0, sep) : "";
+        // The backend already persisted the folder; mirror it so later saves don't drop it.
+        if (dir) {
+          setSettings((prev) =>
+            prev.local_music_dirs.some((d) => d.toLowerCase() === dir.toLowerCase())
+              ? prev
+              : { ...prev, local_music_dirs: [...prev.local_music_dirs, dir] }
+          );
+        }
+        showToast(`Descargada sin conexión: ${track.title}`);
+        void rescanLocalMusic();
+      } catch (e) {
+        showToast(String(e));
+      } finally {
+        downloadingRef.current.delete(track.id);
+      }
     },
-    [showToast]
+    [rescanLocalMusic, showToast]
   );
+
+  // Sonora-style resume: remember the last local-engine track, position and queue across restarts.
+  const [resumeSession, setResumeSession] = useState<{
+    track: TrackInfo;
+    position_ms: number;
+    upcoming: TrackInfo[];
+    mode: "radio" | "playlist" | "album";
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem("rustify_resume_v1");
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed?.track?.id ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    if (!localActiveTrack || localActiveTrack.source === "radio") return;
+    const save = () => {
+      const q = ytmQueueRef.current;
+      const idx = q.findIndex((t) => t.id === localActiveTrack.id);
+      const payload = {
+        track: localActiveTrack,
+        position_ms: Math.max(0, Math.floor(audioEngine.getProgressMs())),
+        upcoming:
+          localActiveTrack.source === "local" ? [] : (idx >= 0 ? q.slice(idx + 1) : []).slice(0, 100),
+        mode: ytmQueueModeRef.current,
+      };
+      try {
+        localStorage.setItem("rustify_resume_v1", JSON.stringify(payload));
+      } catch {
+        // ignore
+      }
+    };
+    save();
+    if (!nowPlaying.is_playing) return;
+    const timer = window.setInterval(save, 5000);
+    return () => {
+      window.clearInterval(timer);
+      save();
+    };
+  }, [localActiveTrack, nowPlaying.is_playing]);
+
+  const handleResumeSession = useCallback(async () => {
+    const session = resumeSession;
+    if (!session) return;
+    setResumeSession(null);
+    const ctx =
+      session.track.source === "youtube" && session.mode === "radio" && session.upcoming.length === 0
+        ? "ytm:radio"
+        : undefined;
+    await handlePlayTrackRef.current(session.track, ctx, session.upcoming);
+    if (session.position_ms > 3000) {
+      window.setTimeout(() => audioEngine.seek(session.position_ms), 350);
+    }
+  }, [resumeSession]);
 
   const handleCopyTrackInfo = useCallback(
     (track: TrackInfo) => {
@@ -2633,7 +3016,7 @@ export default function App() {
     [showToast]
   );
 
-  const showOnboarding = !hasSpotifySession(soloistStatus) && !guestMode;
+  const showOnboarding = wizardForced || (!hasSavedSetup && !guestMode);
 
   return (
     <div
@@ -2702,6 +3085,16 @@ export default function App() {
             }
             jamActive={jamStatus.active}
             jamParticipantCount={jamStatus.participants.length}
+            soloistStatus={soloistStatus}
+            soloistConfigured={Boolean(settings.soloist_api_key?.trim())}
+            onSoloistClick={() => {
+              if (soloistStatus?.paired) {
+                void handleActivateSoloist();
+              } else {
+                setZenMode(false);
+                setActiveTab("settings");
+              }
+            }}
             onToggleZen={onTitleToggleZen}
             onToggleMiniPlayer={() => void toggleMiniPlayer(true)}
             onToggleIsland={() => void toggleIslandWidget(true)}
@@ -2745,6 +3138,43 @@ export default function App() {
               }`}
             >
               <ErrorBoundary scope={activeTab} onReset={() => setActiveTab("home")}>
+              {activeTab === "home" && resumeSession && !nowPlaying.track && (
+                <div className="resume-banner">
+                  <div className="resume-art">
+                    {resumeSession.track.cover_url ? (
+                      <img src={resumeSession.track.cover_url} alt="" />
+                    ) : null}
+                  </div>
+                  <div className="resume-meta">
+                    <span className="resume-kicker">Continúa donde lo dejaste</span>
+                    <strong title={resumeSession.track.title}>{resumeSession.track.title}</strong>
+                    <span>
+                      {resumeSession.track.artist}
+                      {resumeSession.position_ms > 0 ? ` · ${formatMs(resumeSession.position_ms)}` : ""}
+                      {resumeSession.upcoming.length > 0 ? ` · ${resumeSession.upcoming.length} en cola` : ""}
+                    </span>
+                  </div>
+                  <button type="button" className="glass-btn primary" onClick={() => void handleResumeSession()}>
+                    Reanudar
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Descartar"
+                    onClick={() => {
+                      setResumeSession(null);
+                      try {
+                        localStorage.removeItem("rustify_resume_v1");
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+
               {activeTab === "home" && (
                 <HomeView
                   spotifyConnected={spotifyConnected}
@@ -2771,6 +3201,7 @@ export default function App() {
                   onOpenSettings={onOpenSettingsTab}
                   onOpenArtist={openArtistPage}
                   onOpenAlbum={openAlbumPage}
+                  onStartRadio={handleStartRadio}
                   onTrackContextMenu={openTrackContextMenu}
                 />
               )}
@@ -3085,7 +3516,6 @@ export default function App() {
                 <SettingsView
                   settings={settings}
                   clientId={settings.spotify_client_id}
-                  clientSecret={settings.spotify_client_secret}
                   redirectUri={settings.spotify_redirect_uri || redirectUri}
                   spotifyConnected={spotifyConnected}
                   spotifyUser={spotifyUser}
@@ -3169,6 +3599,7 @@ export default function App() {
             ytmCodecLabel={ytmCodecLabel}
             lyricsActive={activeTab === "lyrics"}
             queueOpen={queueOpen}
+            userQueueCount={userQueue.length}
             spotifyConnected={spotifyConnected}
             soloistStatus={soloistStatus}
             builtinReady={builtinReady}
@@ -3225,8 +3656,13 @@ export default function App() {
             romanizationEnabled={settings.lyrics_romanization}
             lyricsOffsetMs={settings.lyrics_offset_ms ?? 0}
             spotifyConnected={spotifyConnected}
+            isOsFullscreen={osFullscreen}
+            isMaximized={windowMaximized}
             onClose={() => void toggleAppleFullscreen(false)}
             onMinimizeWindow={() => void handleMinimizeFromFullscreen()}
+            onToggleMaximize={() => void handleToggleMaximizeWindow()}
+            onToggleOsFullscreen={() => void handleToggleOsFullscreen()}
+            onCloseWindow={handleCloseWindow}
             onSwitchToIsland={() => void switchWindowMode("island")}
             onChangeLyricsOffset={(ms) => updateSettingsPatch({ lyrics_offset_ms: ms })}
             onToggleRomanization={() =>
@@ -3262,10 +3698,52 @@ export default function App() {
                 : nowPlaying.source === "local" && localActiveTrack
                   ? {
                       currently_playing: localActiveTrack,
-                      queue: localTracks.filter((t) => t.id !== localActiveTrack.id),
+                      queue: (() => {
+                        const idx = localTracks.findIndex((t) => t.id === localActiveTrack.id);
+                        return idx >= 0
+                          ? [...localTracks.slice(idx + 1), ...localTracks.slice(0, idx)].slice(0, 100)
+                          : localTracks.slice(0, 100);
+                      })(),
                     }
-                  : queue
+                  : localActiveTrack &&
+                      (localActiveTrack.source === "subsonic" ||
+                        localActiveTrack.source === "jellyfin" ||
+                        localActiveTrack.source === "deezer")
+                    ? {
+                        currently_playing: localActiveTrack,
+                        queue: (() => {
+                          const idx = ytmQueue.findIndex((t) => t.id === localActiveTrack.id);
+                          return idx >= 0 ? ytmQueue.slice(idx + 1) : [];
+                        })(),
+                      }
+                    : localActiveTrack
+                      ? { currently_playing: localActiveTrack, queue: [] }
+                      : queue
             }
+            contextLabel={
+              nowPlaying.source === "youtube"
+                ? ytmQueueMode === "radio"
+                  ? "Radio de YouTube Music"
+                  : "YouTube Music"
+                : nowPlaying.source === "local"
+                  ? "Música local"
+                  : nowPlaying.source === "spotify_api"
+                    ? "Spotify"
+                    : null
+            }
+            userQueue={userQueue}
+            onPlayUserItem={(uid) => {
+              const item = userQueueRef.current.find((it) => it.uid === uid);
+              if (!item) return;
+              setUserQueue((prev) => removeQueueItem(prev, uid));
+              void handlePlayTrack(item.track, undefined, sameSourceUpcoming(item.track));
+            }}
+            onRemoveUserItem={(uid) => setUserQueue((prev) => removeQueueItem(prev, uid))}
+            onMoveUserItem={(from, to) => setUserQueue((prev) => moveQueueItem(prev, from, to))}
+            onClearUserQueue={() => {
+              setUserQueue(() => []);
+              showToast("Cola vaciada");
+            }}
             loading={queueLoading}
             spotifyConnected={spotifyConnected}
             editableQueue={nowPlaying.source === "youtube"}
@@ -3338,6 +3816,7 @@ export default function App() {
             onOpenArtist={openArtistPage}
             onOpenAlbum={openAlbumPage}
             onCopyInfo={handleCopyTrackInfo}
+            onDownload={(tr) => void handleDownloadTrack(tr)}
           />
 
           <ShortcutsModal

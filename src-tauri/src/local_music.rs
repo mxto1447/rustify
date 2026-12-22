@@ -7,7 +7,7 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::{MetadataRevision, StandardTagKey};
 use symphonia::core::probe::Hint;
 
-const AUDIO_EXTS: &[&str] = &["mp3", "flac", "wav", "ogg", "m4a", "aac", "opus"];
+const AUDIO_EXTS: &[&str] = &["mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "webm"];
 const MAX_SCAN_DEPTH: usize = 6;
 const MAX_LOCAL_TRACKS: usize = 5000;
 
