@@ -94,7 +94,7 @@ const DEMO_PLAYLISTS: PlaylistSummary[] = [
     description: "Synthwave & electronic focus",
     cover_url: "https://picsum.photos/seed/rustpl1/400/400",
     track_count: 48,
-    owner: "jhsl337_",
+    owner: "Rustify Demo",
   },
   {
     id: "pl-2",
@@ -103,7 +103,7 @@ const DEMO_PLAYLISTS: PlaylistSummary[] = [
     description: "Ambient & electronic classics",
     cover_url: "https://picsum.photos/seed/rustpl2/400/400",
     track_count: 72,
-    owner: "jhsl337_",
+    owner: "Rustify Demo",
   },
   {
     id: "pl-3",
@@ -112,7 +112,7 @@ const DEMO_PLAYLISTS: PlaylistSummary[] = [
     description: "Tus canciones más escuchadas",
     cover_url: "https://picsum.photos/seed/rustpl3/400/400",
     track_count: 115,
-    owner: "jhsl337_",
+    owner: "Rustify Demo",
   },
   {
     id: "pl-4",
@@ -149,7 +149,7 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>, fallba
 export const api = {
   getBootstrapInfo: () =>
     safeInvoke<BootstrapInfo>("get_bootstrap_info", undefined, () => ({
-      current_version: "2.1.2",
+      current_version: "2.2.0",
       media_server_port: 0,
       media_server_token: "",
       settings: {
@@ -203,7 +203,7 @@ export const api = {
         lyrics_font_scale: 1,
       },
       spotify_connected: previewConnected,
-      spotify_user: previewConnected ? "jhsl337_" : null,
+      spotify_user: previewConnected ? "Rustify Demo" : null,
       spotify_product: previewConnected ? "premium" : null,
       oauth_redirect_uri: "http://127.0.0.1:5173/callback",
       needs_streaming_reauth: false,
@@ -214,7 +214,7 @@ export const api = {
         paired: false,
         is_active: false,
         device_name: "Rustify Soloist",
-        exe_path: "C:\\Users\\WinterOS\\AppData\\Local\\soloist\\soloist.exe",
+        exe_path: "C:\\Rustify\\soloist\\soloist.exe",
         ws_port: null,
         stream_quality: null,
         last_error: null,
@@ -285,7 +285,7 @@ export const api = {
       },
       () => {
         previewConnected = true;
-        return ["jhsl337_", "premium"];
+        return ["Rustify Demo", "premium"];
       }
     ),
   spotifyConnectBuiltin: () =>
@@ -296,7 +296,7 @@ export const api = {
     safeInvoke<[boolean, string | null, string | null]>(
       "spotify_refresh_session",
       undefined,
-      () => [previewConnected, previewConnected ? "jhsl337_" : null, previewConnected ? "premium" : null]
+      () => [previewConnected, previewConnected ? "Rustify Demo" : null, previewConnected ? "premium" : null]
     ),
   spotifyLoginWithRefreshToken: (
     clientId: string,
@@ -312,7 +312,7 @@ export const api = {
       },
       () => {
         previewConnected = true;
-        return [true, "jhsl337_", "premium"];
+        return [true, "Rustify Demo", "premium"];
       }
     ),
   unifiedSpotifyLogin: (
@@ -346,7 +346,7 @@ export const api = {
             last_error: null,
           },
           spotify_connected: Boolean(clientId.trim()),
-          spotify_user: clientId.trim() ? "jhsl337_" : null,
+          spotify_user: clientId.trim() ? "Rustify Demo" : null,
           spotify_product: clientId.trim() ? "premium" : null,
           oauth_redirect_uri: redirectUri || "http://127.0.0.1:5173/callback",
         };
@@ -442,7 +442,7 @@ export const api = {
       paired: false,
       is_active: false,
       device_name: "Rustify Soloist",
-      exe_path: "C:\\Users\\WinterOS\\AppData\\Local\\soloist\\soloist.exe",
+      exe_path: "C:\\Rustify\\soloist\\soloist.exe",
       ws_port: null,
       stream_quality: null,
       last_error: null,
@@ -460,7 +460,7 @@ export const api = {
         paired: true,
         is_active: true,
         device_name: "Rustify Soloist",
-        exe_path: "C:\\Users\\WinterOS\\AppData\\Local\\soloist\\soloist.exe",
+        exe_path: "C:\\Rustify\\soloist\\soloist.exe",
         ws_port: 16286,
         stream_quality: "FLAC Lossless · 44.1 kHz",
         last_error: null,
@@ -556,8 +556,20 @@ export const api = {
       { videoId, artist: artist ?? null, title: title ?? null },
       () => []
     ),
+  spotifyPublicPlaylist: (link: string) =>
+    safeInvoke<{ name: string; cover_url: string | null; tracks: TrackInfo[] }>(
+      "spotify_public_playlist",
+      { link },
+      () => {
+        throw new Error("La importación por enlace solo está disponible en la app de escritorio.");
+      }
+    ),
   ytmPrefetch: (videoIds: string[]) =>
     safeInvoke<void>("ytm_prefetch", { videoIds }),
+  ytmDownloadTrack: (track: TrackInfo) =>
+    safeInvoke<string>("ytm_download_track", { track }, () => {
+      throw new Error("Las descargas solo están disponibles en la app de escritorio.");
+    }),
   ytmGetStreamCodec: (videoId: string) =>
     safeInvoke<string | null>("ytm_get_stream_codec", { videoId }, () => "AAC 128k"),
   ytmListPlaylists: () =>

@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { api, formatMs } from "../api";
+import type { UserQueueItem } from "../queue";
 import type { HistoryEntry, QueueState, TrackInfo } from "../types";
 
 interface Props {
@@ -22,6 +23,12 @@ interface Props {
   spotifyConnected: boolean;
   editableQueue?: boolean;
   radioSeed?: TrackInfo | null;
+  contextLabel?: string | null;
+  userQueue?: UserQueueItem[];
+  onPlayUserItem?: (uid: string) => void;
+  onRemoveUserItem?: (uid: string) => void;
+  onMoveUserItem?: (fromIndex: number, toIndex: number) => void;
+  onClearUserQueue?: () => void;
   onClose: () => void;
   onRefresh: () => void;
   onPlayTrack: (track: TrackInfo) => void;
@@ -40,6 +47,12 @@ export const QueueDrawer: React.FC<Props> = ({
   spotifyConnected,
   editableQueue = false,
   radioSeed = null,
+  contextLabel = null,
+  userQueue = [],
+  onPlayUserItem,
+  onRemoveUserItem,
+  onMoveUserItem,
+  onClearUserQueue,
   onClose,
   onRefresh,
   onPlayTrack,
@@ -53,6 +66,7 @@ export const QueueDrawer: React.FC<Props> = ({
   const [tab, setTab] = useState<"queue" | "history">("queue");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [userDragIndex, setUserDragIndex] = useState<number | null>(null);
 
   useEffect(() => {
     if (open && tab === "history") {
@@ -99,7 +113,7 @@ export const QueueDrawer: React.FC<Props> = ({
             onClick={() => setTab("queue")}
           >
             <ListMusic size={12} style={{ marginRight: 5, verticalAlign: -1 }} />
-            Cola ({queue.queue.length})
+            Cola ({userQueue.length + queue.queue.length})
           </button>
           <button
             type="button"
@@ -113,9 +127,9 @@ export const QueueDrawer: React.FC<Props> = ({
 
         {tab === "queue" ? (
           <>
-            {!spotifyConnected && !editableQueue && (
+            {!spotifyConnected && !editableQueue && userQueue.length === 0 && queue.queue.length === 0 && (
               <div className="glass-panel" style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
-                Conecta Spotify API en Ajustes o reproduce YouTube Music para gestionar la cola.
+                Usa “Añadir a la cola” o “Reproducir a continuación” (clic derecho en cualquier canción) para armar tu cola con Spotify, YouTube Music, música local y tus servidores.
               </div>
             )}
 
@@ -199,9 +213,119 @@ export const QueueDrawer: React.FC<Props> = ({
               </div>
             )}
 
+            {userQueue.length > 0 && (
+              <div className="user-queue-section">
+                <div className="queue-section-head">
+                  <div className="nav-section-label" style={{ paddingLeft: 0 }}>
+                    En tu cola ({userQueue.length})
+                  </div>
+                  <div style={{ display: "flex", gap: 4 }}>
+                    {onSaveQueueAsPlaylist && (
+                      <button
+                        type="button"
+                        className="section-link"
+                        onClick={() => onSaveQueueAsPlaylist(userQueue.map((it) => it.track))}
+                        title="Guardar tu cola como playlist"
+                      >
+                        <FolderPlus size={12} />
+                        Guardar
+                      </button>
+                    )}
+                    {onClearUserQueue && (
+                      <button type="button" className="section-link" onClick={onClearUserQueue}>
+                        <Trash2 size={12} />
+                        Vaciar
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="track-list">
+                  {userQueue.map((item, idx) => (
+                    <div
+                      key={item.uid}
+                      draggable={Boolean(onMoveUserItem)}
+                      onDragStart={() => setUserDragIndex(idx)}
+                      onDragOver={(e) => {
+                        if (onMoveUserItem) e.preventDefault();
+                      }}
+                      onDrop={() => {
+                        if (onMoveUserItem && userDragIndex !== null && userDragIndex !== idx) {
+                          onMoveUserItem(userDragIndex, idx);
+                        }
+                        setUserDragIndex(null);
+                      }}
+                      onDragEnd={() => setUserDragIndex(null)}
+                      onDoubleClick={() => onPlayUserItem?.(item.uid)}
+                      onContextMenu={(e) => {
+                        if (onTrackContextMenu) {
+                          e.preventDefault();
+                          onTrackContextMenu(item.track, e);
+                        }
+                      }}
+                      className={`track-row user-queue-row ${userDragIndex === idx ? "queue-row-dragging" : ""}`}
+                      style={{ gridTemplateColumns: "38px 1fr auto auto", cursor: "grab" }}
+                    >
+                      <div className="track-art" style={{ width: 38, height: 38 }}>
+                        {item.track.cover_url ? (
+                          <img src={item.track.cover_url} alt="" />
+                        ) : (
+                          <Music2 size={15} color="var(--ink-muted)" />
+                        )}
+                      </div>
+                      <div className="track-main">
+                        <div className="track-name" style={{ fontSize: 13 }} title={item.track.title}>
+                          {item.track.title}
+                        </div>
+                        <div className="track-sub" title={item.track.artist}>
+                          <span className={`queue-source-dot src-${item.track.source}`} />
+                          {item.track.artist}
+                        </div>
+                      </div>
+                      <div className="track-dur">
+                        {item.track.duration_ms > 0 ? formatMs(item.track.duration_ms) : ""}
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                        {onMoveUserItem && idx > 0 && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 26, height: 26 }}
+                            onClick={() => onMoveUserItem(idx, idx - 1)}
+                            title="Subir"
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 28, height: 28 }}
+                          onClick={() => onPlayUserItem?.(item.uid)}
+                          title="Reproducir ahora"
+                        >
+                          <Play size={13} fill="currentColor" />
+                        </button>
+                        {onRemoveUserItem && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 28, height: 28 }}
+                            onClick={() => onRemoveUserItem(item.uid)}
+                            title="Quitar de la cola"
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div>
               <div className="nav-section-label" style={{ paddingLeft: 0 }}>
-                A continuación ({queue.queue.length}){editableQueue && queue.queue.length > 1 ? " · Arrastra para reordenar" : ""}
+                {contextLabel ? `Siguiente de: ${contextLabel}` : "A continuación"} ({queue.queue.length}){editableQueue && queue.queue.length > 1 ? " · Arrastra para reordenar" : ""}
               </div>
               {loading ? (
                 <div style={{ fontSize: 13, color: "var(--ink-secondary)", padding: 10 }}>

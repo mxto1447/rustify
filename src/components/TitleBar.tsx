@@ -4,20 +4,18 @@ import { isTauriRuntime } from "../api";
 import {
   ArrowUpCircle,
   Command,
-  Keyboard,
   Maximize2,
   Minimize2,
   Minus,
   PictureInPicture2,
   Radio,
   Search,
-  Sparkles,
   Square,
   Wallpaper,
   X,
 } from "lucide-react";
 import rustifyIcon from "../assets/rustify-icon.png";
-import type { WallpaperEngineStatus, WallpaperItem, WallpaperSettings } from "../types";
+import type { SoloistStatus, WallpaperEngineStatus, WallpaperItem, WallpaperSettings } from "../types";
 
 interface Props {
   weStatus: WallpaperEngineStatus | null;
@@ -27,6 +25,9 @@ interface Props {
   latestUpdateVersion: string | null;
   jamActive?: boolean;
   jamParticipantCount?: number;
+  soloistStatus?: SoloistStatus | null;
+  soloistConfigured?: boolean;
+  onSoloistClick?: () => void;
   onToggleZen: () => void;
   onToggleMiniPlayer: () => void;
   onToggleIsland: () => void;
@@ -46,6 +47,9 @@ const TitleBarInner: React.FC<Props> = ({
   latestUpdateVersion,
   jamActive = false,
   jamParticipantCount = 0,
+  soloistStatus = null,
+  soloistConfigured = false,
+  onSoloistClick,
   onToggleZen,
   onToggleMiniPlayer,
   onToggleIsland,
@@ -99,7 +103,6 @@ const TitleBarInner: React.FC<Props> = ({
         <div className="brand-mark" data-tauri-drag-region>
           <img src={rustifyIcon} alt="Rustify" className="brand-logo-img" />
           <span>Rustify</span>
-          <span className="v2-chip">v2</span>
         </div>
 
         <button
@@ -131,6 +134,39 @@ const TitleBarInner: React.FC<Props> = ({
       )}
 
       <div className="titlebar-actions">
+        {(soloistConfigured || soloistStatus?.running) && (() => {
+          const st = soloistStatus;
+          const state = st?.paired ? "ready" : st?.last_error && !st.running ? "error" : "connecting";
+          const label = st?.paired
+            ? st.is_active
+              ? "Soloist"
+              : "Soloist listo"
+            : st?.running
+              ? "Vinculando Soloist…"
+              : st?.last_error
+                ? "Soloist detenido"
+                : "Iniciando Soloist…";
+          const title = st?.paired
+            ? st.is_active
+              ? `Rustify Soloist activo${st.stream_quality ? ` · ${st.stream_quality}` : ""}`
+              : "Clic para que Rustify Soloist sea el dispositivo activo"
+            : st?.last_error || "Rustify está iniciando el receptor Spotify Soloist integrado";
+          return (
+            <button
+              type="button"
+              className={`soloist-status-chip ${state}`}
+              onClick={onSoloistClick}
+              title={title}
+            >
+              <span className="soloist-dot" />
+              <span>{label}</span>
+              {st?.paired && st.stream_quality && (
+                <span className="soloist-quality-badge">{st.stream_quality}</span>
+              )}
+            </button>
+          );
+        })()}
+
         {jamActive && (
           <button
             type="button"
@@ -167,16 +203,8 @@ const TitleBarInner: React.FC<Props> = ({
         <button
           type="button"
           className="win-btn"
-          onClick={onToggleIsland}
-          title="Widget Island flotante (barra compacta)"
-        >
-          <Sparkles size={13} />
-        </button>
-        <button
-          type="button"
-          className="win-btn"
           onClick={onToggleMiniPlayer}
-          title="Mini-Reproductor flotante"
+          title="Mini-reproductor flotante (incluye Widget Island)"
         >
           <PictureInPicture2 size={13} />
         </button>
@@ -188,14 +216,6 @@ const TitleBarInner: React.FC<Props> = ({
           style={zenMode ? { color: "var(--accent)" } : undefined}
         >
           {zenMode ? <Minimize2 size={14} /> : <Wallpaper size={13} />}
-        </button>
-        <button
-          type="button"
-          className="win-btn"
-          onClick={onOpenShortcuts}
-          title="Atajos de teclado (?)"
-        >
-          <Keyboard size={13} />
         </button>
 
         <span className="titlebar-divider" />

@@ -2,6 +2,7 @@ import React, { useEffect } from "react";
 import {
   Copy,
   Disc3,
+  Download,
   FolderPlus,
   Heart,
   ListEnd,
@@ -32,6 +33,7 @@ interface Props {
   onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
   onCopyInfo: (track: TrackInfo) => void;
+  onDownload?: (track: TrackInfo) => void;
 }
 
 export const TrackContextMenu: React.FC<Props> = ({
@@ -48,6 +50,7 @@ export const TrackContextMenu: React.FC<Props> = ({
   onOpenArtist,
   onOpenAlbum,
   onCopyInfo,
+  onDownload,
 }) => {
   useEffect(() => {
     if (!menu) return;
@@ -69,10 +72,14 @@ export const TrackContextMenu: React.FC<Props> = ({
 
   const { track, x, y } = menu;
   const left = Math.max(10, Math.min(x, window.innerWidth - 252));
-  const top = Math.max(10, Math.min(y, window.innerHeight - 360));
+  const top = Math.max(10, Math.min(y, window.innerHeight - 430));
   const src: "spotify_api" | "youtube" = track.source === "youtube" ? "youtube" : "spotify_api";
   const isYtm = track.source === "youtube";
   const isYtmFav = isYtm && ytmFavoriteIds.has(track.id);
+  const queueable =
+    track.source !== "radio" &&
+    track.source !== "smtc" &&
+    (track.source !== "spotify_api" || spotifyConnected || track.uri.startsWith("spotify:track:"));
 
   return (
     <div
@@ -98,7 +105,7 @@ export const TrackContextMenu: React.FC<Props> = ({
         Reproducir ahora
       </button>
 
-      {(isYtm || track.source === "local") && (
+      {queueable && (
         <button
           type="button"
           className="track-ctx-item"
@@ -112,7 +119,7 @@ export const TrackContextMenu: React.FC<Props> = ({
         </button>
       )}
 
-      {(isYtm || (spotifyConnected && track.source === "spotify_api")) && (
+      {queueable && (
         <button
           type="button"
           className="track-ctx-item"
@@ -126,7 +133,7 @@ export const TrackContextMenu: React.FC<Props> = ({
         </button>
       )}
 
-      {(isYtm || (spotifyConnected && track.source === "spotify_api")) && (
+      {queueable && (
         <button
           type="button"
           className="track-ctx-item"
@@ -164,6 +171,19 @@ export const TrackContextMenu: React.FC<Props> = ({
             <FolderPlus size={14} />
             Guardar en playlist YTM
           </button>
+          {onDownload && (
+            <button
+              type="button"
+              className="track-ctx-item"
+              onClick={() => {
+                onDownload(track);
+                onClose();
+              }}
+            >
+              <Download size={14} />
+              Descargar sin conexión
+            </button>
+          )}
         </>
       )}
 

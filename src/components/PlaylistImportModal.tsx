@@ -1,7 +1,8 @@
 import React, { useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { ArrowRightLeft, CheckCircle2, FileAudio, FolderInput, Loader2, X } from "lucide-react";
+import { ArrowRightLeft, CheckCircle2, FileAudio, FileSpreadsheet, FolderInput, Link2, Loader2, X } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
+import { parseTrackCsv } from "../importers";
 import type { PlaylistSummary, TrackInfo } from "../types";
 
 interface Props {
@@ -23,7 +24,10 @@ export const PlaylistImportModal: React.FC<Props> = ({
   onCreateYtmPlaylist,
   onShowToast,
 }) => {
-  const [tab, setTab] = useState<"spotify" | "m3u">(spotifyConnected ? "spotify" : "m3u");
+  const [tab, setTab] = useState<"spotify" | "link" | "csv" | "m3u">(spotifyConnected ? "spotify" : "link");
+  const [publicLink, setPublicLink] = useState("");
+  const [csvName, setCsvName] = useState("");
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>("");
   const [m3uPath, setM3uPath] = useState("");
   const [targetName, setTargetName] = useState("");
@@ -86,6 +90,40 @@ export const PlaylistImportModal: React.FC<Props> = ({
     }
   };
 
+  const handleImportPublicLink = async () => {
+    const link = publicLink.trim();
+    if (!link) return;
+    try {
+      setBusy(true);
+      const pl = await api.spotifyPublicPlaylist(link);
+      const queries = pl.tracks.map((t) => ({ query: `${t.artist} ${t.title}`.trim() }));
+      await resolveInYtm(queries, pl.name);
+    } catch (e) {
+      setBusy(false);
+      onShowToast(String(e));
+    }
+  };
+
+  const handleCsvFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const refs = parseTrackCsv(await file.text());
+      if (refs.length === 0) {
+        onShowToast("El CSV no tiene columnas de título/artista reconocibles.");
+        return;
+      }
+      setCsvName(file.name);
+      const baseName = file.name.replace(/\.[^.]+$/, "") || "Playlist CSV";
+      await resolveInYtm(
+        refs.map((r) => ({ query: `${r.artist} ${r.title}`.trim() })),
+        baseName
+      );
+    } catch (e) {
+      setBusy(false);
+      onShowToast(String(e));
+    }
+  };
+
   const handlePickM3u = async () => {
     if (!isTauriRuntime()) return;
     try {
@@ -142,7 +180,7 @@ export const PlaylistImportModal: React.FC<Props> = ({
                 Importar y Convertir Playlists
               </h3>
               <p style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
-                Convierte playlists de Spotify a YouTube Music o importa archivos .M3U / .M3U8.
+                Importa desde tu Spotify, un enlace público (sin login), CSV o .M3U y conviértelo en playlist de YouTube Music.
               </p>
             </div>
           </div>
@@ -164,18 +202,85 @@ export const PlaylistImportModal: React.FC<Props> = ({
             className={`pill-tab ${tab === "spotify" ? "active" : ""}`}
             onClick={() => setTab("spotify")}
           >
-            Spotify → YouTube Music
+            Mi Spotify
+          </button>
+          <button
+            type="button"
+            className={`pill-tab ${tab === "link" ? "active" : ""}`}
+            onClick={() => setTab("link")}
+          >
+            Enlace público
+          </button>
+          <button
+            type="button"
+            className={`pill-tab ${tab === "csv" ? "active" : ""}`}
+            onClick={() => setTab("csv")}
+          >
+            CSV
           </button>
           <button
             type="button"
             className={`pill-tab ${tab === "m3u" ? "active" : ""}`}
             onClick={() => setTab("m3u")}
           >
-            Importar archivo .M3U
+            .M3U
           </button>
         </div>
 
-        {tab === "spotify" ? (
+        {tab === "link" ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input
+                type="text"
+                className="text-input"
+                style={{ flex: 1 }}
+                value={publicLink}
+                onChange={(e) => setPublicLink(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleImportPublicLink();
+                }}
+                placeholder="https://open.spotify.com/playlist/…"
+              />
+              <button
+                type="button"
+                className="glass-btn primary"
+                disabled={!publicLink.trim() || busy}
+                onClick={() => void handleImportPublicLink()}
+              >
+                {busy ? <Loader2 size={14} className="spin" /> : <Link2 size={14} />}
+                Importar
+              </button>
+            </div>
+            <span style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
+              Sin iniciar sesión ni API: funciona con playlists públicas, editoriales (37i9…) y álbumes.
+            </span>
+          </div>
+        ) : tab === "csv" ? (
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <input
+              ref={csvInputRef}
+              type="file"
+              accept=".csv,.tsv,text/csv"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                void handleCsvFile(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className="glass-btn primary"
+              disabled={busy}
+              onClick={() => csvInputRef.current?.click()}
+            >
+              <FileSpreadsheet size={14} />
+              Elegir CSV (Exportify / TuneMyMusic)
+            </button>
+            <span style={{ fontSize: 12, color: "var(--ink-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
+              {csvName || "Ningún archivo seleccionado"}
+            </span>
+          </div>
+        ) : tab === "spotify" ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {!spotifyConnected ? (
               <div className="glass-panel" style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
