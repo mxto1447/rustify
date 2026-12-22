@@ -2,6 +2,7 @@ mod audio_player;
 mod autostart;
 mod config;
 mod discord_rpc;
+mod downloads;
 mod eq_profiles;
 mod lan_jam;
 mod live_capture;
@@ -17,6 +18,7 @@ mod scrobble;
 mod smtc;
 mod soloist;
 mod spotify_api;
+mod spotify_embed;
 mod updater;
 mod wallpaper_engine;
 mod youtube_music;
@@ -141,13 +143,18 @@ async fn soloist_stop(state: State<'_, AppState>) -> Result<SoloistStatus, Strin
 
 #[tauri::command]
 async fn soloist_activate(state: State<'_, AppState>) -> Result<SoloistStatus, String> {
-    if let Some(dev) = state
-        .spotify
-        .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
-        .await
-    {
-        let _ = state.spotify.transfer_playback(&dev.id, true).await;
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let paired = state.soloist.refresh_auth_state().await;
+    // Soloist can claim the active Spotify Connect device directly over its local API once logged in.
+    let claimed = paired && state.soloist.activate().await.is_ok();
+    if !claimed {
+        if let Some(dev) = state
+            .spotify
+            .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
+            .await
+        {
+            let _ = state.spotify.transfer_playback(&dev.id, true).await;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
     }
     let _ = state.soloist.refresh_auth_state().await;
     let exe_path = state
@@ -1128,6 +1135,31 @@ async fn ytm_prefetch(video_ids: Vec<String>) {
 }
 
 #[tauri::command]
+async fn spotify_public_playlist(link: String) -> Result<spotify_embed::PublicPlaylist, String> {
+    spotify_embed::fetch_public_playlist(&link).await
+}
+
+#[tauri::command]
+async fn ytm_download_track(state: State<'_, AppState>, track: TrackInfo) -> Result<String, String> {
+    let path = downloads::download_youtube_track(&track).await?;
+    let dir = downloads::downloads_dir().to_string_lossy().to_string();
+    let snapshot = {
+        let mut guard = state.settings.write().map_err(|e| e.to_string())?;
+        if !guard
+            .local_music_dirs
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(&dir))
+        {
+            guard.local_music_dirs.push(dir.clone());
+            config::save_settings(&guard)?;
+        }
+        guard.clone()
+    };
+    state.media_state.sync_allowed_paths(&snapshot, &[]);
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 fn ytm_get_stream_codec(video_id: String) -> Option<String> {
     youtube_music::get_spool_codec(&video_id)
 }
@@ -1920,6 +1952,33 @@ pub fn run() {
                 let st = soloist_handle.state::<AppState>();
                 if !solo_key.trim().is_empty() {
                     let _ = st.soloist.start(&solo_key, &solo_exe).await;
+                    let _ = soloist_handle.emit("soloist-updated", ());
+                }
+            });
+
+            // Soloist watchdog: keeps the integrated receiver alive for as long as a key is saved,
+            // so the user never has to sign in again after a crash, sleep/resume or network drop.
+            let watchdog_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut backoff_secs: u64 = 20;
+                tokio::time::sleep(std::time::Duration::from_secs(25)).await;
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
+                    let st = watchdog_handle.state::<AppState>();
+                    let (key, exe) = match st.settings.read() {
+                        Ok(s) => (s.soloist_api_key.clone(), s.soloist_exe_path.clone()),
+                        Err(_) => continue,
+                    };
+                    if key.trim().is_empty()
+                        || st.soloist.is_starting()
+                        || st.soloist.is_running().await
+                    {
+                        backoff_secs = 20;
+                        continue;
+                    }
+                    let restarted = st.soloist.start(&key, &exe).await.is_ok();
+                    let _ = watchdog_handle.emit("soloist-updated", ());
+                    backoff_secs = if restarted { 20 } else { (backoff_secs * 2).min(300) };
                 }
             });
 
@@ -2056,6 +2115,8 @@ pub fn run() {
             ytm_get_album_page,
             ytm_get_radio,
             ytm_prefetch,
+            ytm_download_track,
+            spotify_public_playlist,
             ytm_get_stream_codec,
             ytm_list_playlists,
             ytm_create_playlist,

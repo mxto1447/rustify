@@ -107,19 +107,6 @@ pub fn prewarm() {
     });
 }
 
-#[allow(dead_code)]
-pub async fn invalidate_stream_cache(video_id: &str) {
-    let vid = video_id.trim();
-    {
-        let mut cache = stream_cache().lock().await;
-        cache.remove(vid);
-    }
-    if let Ok(mut spools) = spool_cache().lock() {
-        spools.remove(vid);
-    }
-    *visitor_data_cache().lock().await = None;
-}
-
 fn stream_cache() -> &'static Mutex<HashMap<String, CachedStream>> {
     STREAM_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
