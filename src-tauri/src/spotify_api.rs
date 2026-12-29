@@ -767,6 +767,7 @@ impl SpotifyClient {
             device_name,
             accent_color: accent,
             smtc_app_name: None,
+            ..Default::default()
         };
         *self.last_playback_state.lock().await = Some((Instant::now(), state.clone()));
         Ok(Some(state))
@@ -1050,6 +1051,9 @@ impl SpotifyClient {
             return Ok(QueueState {
                 currently_playing: None,
                 queue: Vec::new(),
+                can_undo: false,
+                context_label: String::new(),
+                queued_count: 0,
             });
         }
         let body: Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -1062,6 +1066,9 @@ impl SpotifyClient {
         Ok(QueueState {
             currently_playing,
             queue,
+            can_undo: false,
+            context_label: String::new(),
+            queued_count: 0,
         })
     }
 

@@ -213,6 +213,84 @@ pub struct AppSettings {
     pub parametric_eq_enabled: bool,
     #[serde(default)]
     pub parametric_bands: Vec<ParametricBand>,
+    // Mystify Native Engine & UI settings
+    #[serde(default = "default_layout_mode")]
+    pub layout_mode: String, // "liquid_glass" | "flat_mystify"
+    #[serde(default = "default_glass_blur")]
+    pub glass_blur: f32,
+    #[serde(default = "default_glass_opacity")]
+    pub glass_opacity: f32,
+    #[serde(default = "default_audio_quality")]
+    pub audio_quality: String, // "auto" | "lossless" | "very_high" | "high" | "normal" | "low"
+    #[serde(default = "default_normalization_mode")]
+    pub normalization_mode: String, // "normal" | "loud" | "quiet" | "off"
+    #[serde(default = "default_true")]
+    pub smart_crossfade: bool,
+    #[serde(default = "default_shuffle_mode")]
+    pub shuffle_mode: String, // "random" | "balanced" | "fresh" | "smart"
+    #[serde(default)]
+    pub keep_queue_on_switch: bool,
+    #[serde(default)]
+    pub eq_pro_mode: bool,
+    #[serde(default = "default_eq_bands_12")]
+    pub eq_bands_12: Vec<f32>,
+    #[serde(default = "default_true")]
+    pub eq_auto_preamp: bool,
+    #[serde(default)]
+    pub eq_preamp_db: f32,
+    #[serde(default = "default_eq_effect")]
+    pub eq_effect: String,
+    #[serde(default)]
+    pub pitch_semitones: f32,
+    #[serde(default)]
+    pub pitch_current_only: bool,
+    #[serde(default)]
+    pub audio_output_device: Option<String>,
+    #[serde(default = "default_true")]
+    pub sidebar_pinned: bool,
+    #[serde(default = "default_library_view_mode")]
+    pub library_view_mode: String,
+    // Aeri YouTube Music & Listening settings
+    #[serde(default = "default_true")]
+    pub sponsorblock_enabled: bool,
+    #[serde(default)]
+    pub hide_explicit: bool,
+    #[serde(default)]
+    pub keep_screen_awake: bool,
+    #[serde(default = "default_true")]
+    pub preserve_pitch_on_speed: bool,
+    #[serde(default)]
+    pub skip_silence: bool,
+    #[serde(default)]
+    pub ytm_show_comments: bool,
+}
+
+fn default_layout_mode() -> String {
+    "liquid_glass".to_string()
+}
+fn default_glass_blur() -> f32 {
+    18.0
+}
+fn default_glass_opacity() -> f32 {
+    0.72
+}
+fn default_audio_quality() -> String {
+    "auto".to_string()
+}
+fn default_normalization_mode() -> String {
+    "normal".to_string()
+}
+fn default_shuffle_mode() -> String {
+    "random".to_string()
+}
+fn default_eq_bands_12() -> Vec<f32> {
+    vec![0.0; 12]
+}
+fn default_eq_effect() -> String {
+    "none".to_string()
+}
+fn default_library_view_mode() -> String {
+    "list".to_string()
 }
 
 fn default_redirect_uri() -> String {
@@ -303,6 +381,30 @@ impl Default for AppSettings {
             ui_language: "es".to_string(),
             parametric_eq_enabled: false,
             parametric_bands: Vec::new(),
+            layout_mode: default_layout_mode(),
+            glass_blur: default_glass_blur(),
+            glass_opacity: default_glass_opacity(),
+            audio_quality: default_audio_quality(),
+            normalization_mode: default_normalization_mode(),
+            smart_crossfade: true,
+            shuffle_mode: default_shuffle_mode(),
+            keep_queue_on_switch: false,
+            eq_pro_mode: false,
+            eq_bands_12: default_eq_bands_12(),
+            eq_auto_preamp: true,
+            eq_preamp_db: 0.0,
+            eq_effect: default_eq_effect(),
+            pitch_semitones: 0.0,
+            pitch_current_only: false,
+            audio_output_device: None,
+            sidebar_pinned: true,
+            library_view_mode: default_library_view_mode(),
+            sponsorblock_enabled: true,
+            hide_explicit: false,
+            keep_screen_awake: false,
+            preserve_pitch_on_speed: true,
+            skip_silence: false,
+            ytm_show_comments: true,
         }
     }
 }
@@ -356,6 +458,22 @@ pub struct NowPlayingState {
     pub device_name: Option<String>,
     pub accent_color: RgbColor,
     pub smtc_app_name: Option<String>,
+    #[serde(default)]
+    pub format_label: Option<String>,
+    #[serde(default)]
+    pub sample_rate: u32,
+    #[serde(default)]
+    pub audio_loading: bool,
+    #[serde(default)]
+    pub can_undo: bool,
+    #[serde(default)]
+    pub shuffle_mode: Option<String>,
+    #[serde(default)]
+    pub ab_repeat_a_ms: Option<u64>,
+    #[serde(default)]
+    pub ab_repeat_b_ms: Option<u64>,
+    #[serde(default)]
+    pub engine_error: Option<String>,
 }
 
 impl Default for NowPlayingState {
@@ -373,6 +491,14 @@ impl Default for NowPlayingState {
             device_name: None,
             accent_color: RgbColor::default(),
             smtc_app_name: None,
+            format_label: None,
+            sample_rate: 0,
+            audio_loading: false,
+            can_undo: false,
+            shuffle_mode: Some("random".to_string()),
+            ab_repeat_a_ms: None,
+            ab_repeat_b_ms: None,
+            engine_error: None,
         }
     }
 }
@@ -408,6 +534,12 @@ pub struct ConnectDevice {
 pub struct QueueState {
     pub currently_playing: Option<TrackInfo>,
     pub queue: Vec<TrackInfo>,
+    #[serde(default)]
+    pub can_undo: bool,
+    #[serde(default)]
+    pub context_label: String,
+    #[serde(default)]
+    pub queued_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -427,6 +559,10 @@ pub struct LyricLine {
     pub words: Vec<LyricWord>,
     #[serde(default)]
     pub romanized: Option<String>,
+    #[serde(default)]
+    pub background_text: Option<String>,
+    #[serde(default)]
+    pub is_background: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -702,4 +838,136 @@ pub struct JamStateSnapshot {
     pub vote_skip_count: usize,
     pub vote_skip_required: usize,
     pub reactions: Vec<JamReaction>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceLoginStart {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceLoginPollResult {
+    pub status: String, // "pending" | "slow_down" | "approved" | "expired" | "denied"
+    pub user_name: Option<String>,
+    pub product: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MystifyHomeChip {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MystifyCard {
+    pub uri: String,
+    pub id: String,
+    pub kind: String, // "album" | "playlist" | "artist" | "track" | "other"
+    pub title: String,
+    pub subtitle: String,
+    pub cover_url: Option<String>,
+    pub round: bool,
+    pub track: Option<TrackInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MystifyHomeSection {
+    pub uri: String,
+    pub title: String,
+    pub subtitle: String,
+    pub cards: Vec<MystifyCard>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MystifyHomeData {
+    pub greeting: String,
+    pub chips: Vec<MystifyHomeChip>,
+    pub sections: Vec<MystifyHomeSection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MystifyLibraryItem {
+    pub uri: String,
+    pub id: String,
+    pub kind: String, // "liked_songs" | "playlist" | "album" | "artist" | "show" | "folder" | "other"
+    pub name: String,
+    pub subtitle: String,
+    pub cover_url: Option<String>,
+    pub pinned: bool,
+    pub count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioOutputDevice {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MystifyEngineStatus {
+    pub connected: bool,
+    pub user_name: Option<String>,
+    pub username: Option<String>,
+    pub product: Option<String>,
+    pub avatar_url: Option<String>,
+    pub audio_quality: String,
+    pub format_label: Option<String>,
+    pub audio_backend: String,
+    pub dbrts_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SponsorBlockSegment {
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub category: String,
+    pub video_duration: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedMusicLink {
+    pub kind: String, // "ytm_track" | "ytm_album" | "ytm_artist" | "spotify_track" | "spotify_album" | "spotify_artist" | "spotify_playlist" | "search_query"
+    pub id: String,
+    pub query: Option<String>,
+    pub start_secs: Option<u32>,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YtmMoodItem {
+    pub title: String,
+    pub params: String,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YtmMoodGroup {
+    pub title: String,
+    pub moods: Vec<YtmMoodItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YtmComment {
+    pub author: String,
+    pub avatar_url: Option<String>,
+    pub text: String,
+    pub likes: String,
+    pub published: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YtmDownloadEntry {
+    pub video_id: String,
+    pub file_path: String,
+    pub mime_type: String,
+    pub codec_label: String,
+    pub size_bytes: u64,
+    pub downloaded_at_epoch: u64,
+    pub track: TrackInfo,
 }

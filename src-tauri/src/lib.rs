@@ -1,4 +1,4 @@
-mod audio_player;
+mod aeri_features;
 mod autostart;
 mod config;
 mod discord_rpc;
@@ -9,32 +9,34 @@ mod local_music;
 mod lyrics;
 mod media_server;
 mod models;
+mod mystify_bridge;
 pub mod perf;
 mod playlist_io;
 mod plugins;
 mod providers;
 mod scrobble;
 mod smtc;
-mod soloist;
 mod spotify_api;
 mod updater;
 mod wallpaper_engine;
 mod youtube_music;
 mod ytm_playlists;
 
-use audio_player::NativeAudioPlayer;
 use discord_rpc::DiscordRpcManager;
 use lan_jam::{LanJamManager, RemoteJoinResponse};
 use media_server::MediaServerState;
 use models::{
-    AlbumPage, AlbumSummary, AppSettings, ArtistPage, BootstrapInfo, ConnectDevice, EqProfile,
-    HistoryEntry, JamPermissions, JamStateSnapshot, LyricsResponse, M3uEntry, NowPlayingState,
-    PlaylistSummary, PluginManifest, QueueState, RadioStation, RecentPlaylistEntry, ScrobbleStatus,
-    SearchResults, SoloistStatus, TrackInfo, UnifiedLoginResult, UpdateStatusInfo,
-    WallpaperEngineStatus, WallpaperItem, YtmHomeSection, YtmPlaylist, YtmSearchResults,
+    AlbumPage, AlbumSummary, AppSettings, ArtistPage, AudioOutputDevice, BootstrapInfo,
+    ConnectDevice, DeviceLoginPollResult, DeviceLoginStart, EqProfile, HistoryEntry,
+    JamPermissions, JamStateSnapshot, LyricsResponse, M3uEntry, MystifyEngineStatus,
+    MystifyHomeData, MystifyLibraryItem, NowPlayingState, PlaylistSummary, PluginManifest,
+    QueueState, RadioStation, RecentPlaylistEntry, ResolvedMusicLink, ScrobbleStatus,
+    SearchResults, SoloistStatus, SponsorBlockSegment, TrackInfo, UnifiedLoginResult,
+    UpdateStatusInfo, WallpaperEngineStatus, WallpaperItem, YtmComment, YtmDownloadEntry,
+    YtmHomeSection, YtmMoodGroup, YtmPlaylist, YtmSearchResults,
 };
+use mystify_bridge::MystifyEngine;
 use scrobble::ScrobbleManager;
-use soloist::SoloistManager;
 use spotify_api::{SpotifyClient, OAUTH_REDIRECT_URI};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -49,12 +51,25 @@ pub struct AppState {
     pub media_port: RwLock<u16>,
     pub media_state: MediaServerState,
     pub spotify: Arc<SpotifyClient>,
-    pub native_player: Arc<NativeAudioPlayer>,
-    pub soloist: Arc<SoloistManager>,
+    pub mystify: Arc<MystifyEngine>,
     pub discord_rpc: Arc<DiscordRpcManager>,
     pub scrobble: Arc<ScrobbleManager>,
     pub lan_jam: Arc<LanJamManager>,
     pub plugin_runtime: Arc<plugins::PluginRuntime>,
+}
+
+fn mystify_to_legacy_status(st: &MystifyEngineStatus) -> SoloistStatus {
+    SoloistStatus {
+        installed: true,
+        running: st.connected,
+        paired: st.connected,
+        is_active: st.connected,
+        device_name: "Mystify Native Audio".to_string(),
+        exe_path: None,
+        ws_port: None,
+        stream_quality: st.format_label.clone().or_else(|| Some(st.audio_quality.clone())),
+        last_error: None,
+    }
 }
 
 #[tauri::command]
@@ -65,14 +80,23 @@ async fn get_bootstrap_info(state: State<'_, AppState>) -> Result<BootstrapInfo,
         .map_err(|e| e.to_string())?
         .clone();
     let media_server_port = *state.media_port.read().map_err(|e| e.to_string())?;
-    if state.spotify.status().await.0 {
+
+    // Try auto-connecting Mystify native engine (stored DPAPI device session or Spotify Desktop DPoP)
+    if !state.mystify.is_connected().await {
+        let _ = state.mystify.try_auto_connect(&settings).await;
+    }
+    let m_status = state.mystify.status().await;
+
+    if !m_status.connected && state.spotify.status().await.0 {
         let _ = state.spotify.refresh_access_token(false).await;
     }
-    let (spotify_connected, spotify_user, spotify_product, _) = state.spotify.status().await;
-    let soloist_status = state.soloist.status(&settings.soloist_exe_path).await;
-    let builtin_ready =
-        state.native_player.has_cached_credentials() || state.native_player.is_connected().await;
-    let needs_streaming_reauth = !soloist_status.paired && !builtin_ready;
+    let (legacy_connected, legacy_user, legacy_product, _) = state.spotify.status().await;
+    let spotify_connected = m_status.connected || legacy_connected;
+    let spotify_user = m_status.user_name.clone().or(legacy_user);
+    let spotify_product = m_status.product.clone().or(legacy_product);
+    let soloist_status = mystify_to_legacy_status(&m_status);
+    let builtin_ready = m_status.connected;
+    let needs_streaming_reauth = !m_status.connected;
     let oauth_redirect_uri = if settings.spotify_redirect_uri.trim().is_empty() {
         OAUTH_REDIRECT_URI.to_string()
     } else {
@@ -94,68 +118,267 @@ async fn get_bootstrap_info(state: State<'_, AppState>) -> Result<BootstrapInfo,
     })
 }
 
+// ==================== MYSTIFY NATIVE ENGINE COMMANDS ====================
+
 #[tauri::command]
-async fn soloist_status(state: State<'_, AppState>) -> Result<SoloistStatus, String> {
-    let exe_path = state
+async fn mystify_status(state: State<'_, AppState>) -> Result<MystifyEngineStatus, String> {
+    Ok(state.mystify.status().await)
+}
+
+#[tauri::command]
+async fn mystify_try_auto_login(state: State<'_, AppState>) -> Result<MystifyEngineStatus, String> {
+    let settings = state
         .settings
         .read()
         .map_err(|e| e.to_string())?
-        .soloist_exe_path
         .clone();
-    Ok(state.soloist.status(&exe_path).await)
+    state.mystify.try_auto_connect(&settings).await
+}
+
+#[tauri::command]
+async fn mystify_start_device_login(state: State<'_, AppState>) -> Result<DeviceLoginStart, String> {
+    state.mystify.start_device_login().await
+}
+
+#[tauri::command]
+async fn mystify_poll_device_login(
+    state: State<'_, AppState>,
+    device_code: String,
+) -> Result<DeviceLoginPollResult, String> {
+    let settings = state
+        .settings
+        .read()
+        .map_err(|e| e.to_string())?
+        .clone();
+    state.mystify.poll_device_login(&device_code, &settings).await
+}
+
+#[tauri::command]
+async fn mystify_logout(state: State<'_, AppState>) -> Result<(), String> {
+    state.mystify.logout().await?;
+    let _ = state.spotify.logout().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn mystify_get_home(
+    state: State<'_, AppState>,
+    facet: Option<String>,
+) -> Result<MystifyHomeData, String> {
+    state.mystify.get_home(facet.as_deref()).await
+}
+
+#[tauri::command]
+async fn mystify_get_library(state: State<'_, AppState>) -> Result<Vec<MystifyLibraryItem>, String> {
+    state.mystify.get_library_items().await
+}
+
+#[tauri::command]
+async fn mystify_play_next(state: State<'_, AppState>, track: TrackInfo) -> Result<(), String> {
+    state.mystify.play_next(track).await
+}
+
+#[tauri::command]
+async fn mystify_play_once(state: State<'_, AppState>, track: TrackInfo) -> Result<(), String> {
+    state.mystify.play_once(track).await
+}
+
+#[tauri::command]
+async fn mystify_play_upcoming(state: State<'_, AppState>, index: usize) -> Result<(), String> {
+    state.mystify.play_upcoming(index).await
+}
+
+#[tauri::command]
+async fn mystify_move_upcoming(
+    state: State<'_, AppState>,
+    from: usize,
+    to: usize,
+) -> Result<(), String> {
+    state.mystify.move_upcoming(from, to).await
+}
+
+#[tauri::command]
+async fn mystify_remove_upcoming(state: State<'_, AppState>, index: usize) -> Result<(), String> {
+    state.mystify.remove_upcoming(index).await
+}
+
+#[tauri::command]
+async fn mystify_clear_queue(state: State<'_, AppState>) -> Result<(), String> {
+    state.mystify.clear_queue().await
+}
+
+#[tauri::command]
+async fn mystify_undo_queue(state: State<'_, AppState>) -> Result<bool, String> {
+    state.mystify.undo_queue().await
+}
+
+#[tauri::command]
+async fn mystify_set_audio_quality(
+    state: State<'_, AppState>,
+    quality: String,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.settings.write() {
+        guard.audio_quality = quality.clone();
+        let _ = config::save_settings(&guard);
+    }
+    state.mystify.set_audio_quality(&quality).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn mystify_set_normalization(
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.settings.write() {
+        guard.normalization_mode = mode.clone();
+        guard.normalize_volume = mode != "off";
+        let _ = config::save_settings(&guard);
+    }
+    state.mystify.set_normalization(&mode).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn mystify_set_shuffle_mode(
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.settings.write() {
+        guard.shuffle_mode = mode.clone();
+        let _ = config::save_settings(&guard);
+    }
+    state.mystify.set_shuffle_mode(&mode).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn mystify_set_keep_queue(state: State<'_, AppState>, keep: bool) -> Result<(), String> {
+    if let Ok(mut guard) = state.settings.write() {
+        guard.keep_queue_on_switch = keep;
+        let _ = config::save_settings(&guard);
+    }
+    state.mystify.set_keep_queue(keep).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn mystify_configure_eq(
+    state: State<'_, AppState>,
+    enabled: bool,
+    gains_12: Vec<f32>,
+    auto_preamp: bool,
+    preamp_db: f32,
+    effect: String,
+    pitch_semitones: f32,
+    pitch_current_only: bool,
+) -> Result<f32, String> {
+    if let Ok(mut guard) = state.settings.write() {
+        guard.eq_enabled = enabled;
+        guard.eq_bands_12 = gains_12.clone();
+        guard.eq_auto_preamp = auto_preamp;
+        guard.eq_preamp_db = preamp_db;
+        guard.eq_effect = effect.clone();
+        guard.pitch_semitones = pitch_semitones;
+        guard.pitch_current_only = pitch_current_only;
+        let _ = config::save_settings(&guard);
+    }
+    state
+        .mystify
+        .configure_eq(
+            enabled,
+            gains_12,
+            auto_preamp,
+            preamp_db,
+            &effect,
+            pitch_semitones,
+            pitch_current_only,
+        )
+        .await
+}
+
+#[tauri::command]
+async fn mystify_set_pitch(
+    state: State<'_, AppState>,
+    semitones: f32,
+    current_only: bool,
+) -> Result<(), String> {
+    let settings = {
+        let mut guard = state.settings.write().map_err(|e| e.to_string())?;
+        guard.pitch_semitones = semitones;
+        guard.pitch_current_only = current_only;
+        let _ = config::save_settings(&guard);
+        guard.clone()
+    };
+    state.mystify.set_pitch(semitones, current_only, &settings).await
+}
+
+#[tauri::command]
+async fn mystify_read_spectrum(
+    state: State<'_, AppState>,
+    bars: Option<usize>,
+) -> Result<Vec<f32>, String> {
+    Ok(state.mystify.read_spectrum(bars.unwrap_or(28)).await)
+}
+
+#[tauri::command]
+fn mystify_list_audio_outputs() -> Vec<AudioOutputDevice> {
+    MystifyEngine::list_audio_outputs()
+}
+
+#[tauri::command]
+async fn mystify_set_audio_output(
+    state: State<'_, AppState>,
+    device_id: Option<String>,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.settings.write() {
+        guard.audio_output_device = device_id.clone();
+        let _ = config::save_settings(&guard);
+    }
+    state.mystify.set_audio_output(device_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn mystify_set_ab_repeat(state: State<'_, AppState>, action: String) -> Result<(), String> {
+    state.mystify.set_ab_repeat(&action).await
+}
+
+#[tauri::command]
+async fn mystify_stop_playback(state: State<'_, AppState>) -> Result<(), String> {
+    state.mystify.stop_playback().await;
+    Ok(())
+}
+
+// Legacy Soloist stubs kept for API compatibility — Rustify now uses Mystify Native Engine (zero Soloist!)
+#[tauri::command]
+async fn soloist_status(state: State<'_, AppState>) -> Result<SoloistStatus, String> {
+    Ok(mystify_to_legacy_status(&state.mystify.status().await))
 }
 
 #[tauri::command]
 async fn soloist_start(
     state: State<'_, AppState>,
-    api_key: String,
-    exe_path: Option<String>,
+    _api_key: String,
+    _exe_path: Option<String>,
 ) -> Result<SoloistStatus, String> {
-    let clean_key = api_key.trim().to_string();
-    let clean_exe = exe_path.unwrap_or_default().trim().to_string();
-    {
-        if let Ok(mut guard) = state.settings.write() {
-            guard.soloist_api_key = clean_key.clone();
-            guard.soloist_exe_path = clean_exe.clone();
-            guard.playback_engine = "soloist".to_string();
-            let _ = config::save_settings(&guard);
-        }
-    }
-    state.native_player.disconnect().await;
-    state.soloist.start(&clean_key, &clean_exe).await
+    let settings = state.settings.read().map_err(|e| e.to_string())?.clone();
+    let _ = state.mystify.try_auto_connect(&settings).await;
+    Ok(mystify_to_legacy_status(&state.mystify.status().await))
 }
 
 #[tauri::command]
 async fn soloist_stop(state: State<'_, AppState>) -> Result<SoloistStatus, String> {
-    {
-        if let Ok(mut guard) = state.settings.write() {
-            guard.playback_engine.clear();
-            guard.soloist_api_key.clear();
-            config::save_settings(&guard)?;
-        }
-    }
-    let status = state.soloist.stop().await;
-    state.spotify.logout().await?;
-    Ok(status)
+    state.mystify.logout().await?;
+    let _ = state.spotify.logout().await;
+    Ok(mystify_to_legacy_status(&state.mystify.status().await))
 }
 
 #[tauri::command]
 async fn soloist_activate(state: State<'_, AppState>) -> Result<SoloistStatus, String> {
-    if let Some(dev) = state
-        .spotify
-        .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
-        .await
-    {
-        let _ = state.spotify.transfer_playback(&dev.id, true).await;
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-    let _ = state.soloist.refresh_auth_state().await;
-    let exe_path = state
-        .settings
-        .read()
-        .map(|s| s.soloist_exe_path.clone())
-        .unwrap_or_default();
-    Ok(state.soloist.status(&exe_path).await)
+    let settings = state.settings.read().map_err(|e| e.to_string())?.clone();
+    let _ = state.mystify.try_auto_connect(&settings).await;
+    Ok(mystify_to_legacy_status(&state.mystify.status().await))
 }
 
 #[tauri::command]
@@ -165,6 +388,9 @@ async fn save_app_settings(state: State<'_, AppState>, settings: AppSettings) ->
         *guard = settings.clone();
     }
     state.media_state.sync_allowed_paths(&settings, &[]);
+    state.mystify.apply_settings(&settings).await;
+    let is_playing_now = state.mystify.is_playing().await;
+    aeri_features::set_keep_awake(is_playing_now, settings.keep_screen_awake);
     if !settings.discord_rpc_enabled {
         state
             .discord_rpc
@@ -216,8 +442,7 @@ async fn set_ui_visibility(state: State<'_, AppState>, visible: bool) -> Result<
     if !visible {
         live_capture::release_capture_buffers();
         perf::set_eco_qos(true);
-        let audio_active =
-            state.soloist.is_actively_playing().await || state.native_player.is_playing().await;
+        let audio_active = state.mystify.is_playing().await;
         let _ = tokio::task::spawn_blocking(move || {
             perf::trim_working_set(true, audio_active);
         })
@@ -277,21 +502,15 @@ fn spawn_sonora_integrations(state: &AppState, snap: NowPlayingState) {
 
 #[tauri::command]
 async fn get_now_playing(state: State<'_, AppState>) -> Result<NowPlayingState, String> {
-    // 1. Prefer official Spotify Soloist headless audio engine when running & playing
-    if let Some(soloist_state) = state.soloist.get_now_playing().await {
-        spawn_sonora_integrations(&state, soloist_state.clone());
-        return Ok(soloist_state);
-    }
-
-    // 2. Fallback to Rustify's built-in Rust librespot audio player when active
-    if let Some(native_state) = state.native_player.get_now_playing().await {
-        spawn_sonora_integrations(&state, native_state.clone());
-        return Ok(native_state);
+    // 1. Mystify Native Rust Audio Engine (PlayPlay + CDN + cpal/WASAPI, zero Soloist!)
+    if let Some(mystify_state) = state.mystify.get_now_playing().await {
+        spawn_sonora_integrations(&state, mystify_state.clone());
+        return Ok(mystify_state);
     }
 
     let (connected, _, _, _) = state.spotify.status().await;
 
-    // 3. When connected to Spotify, check throttled Web API Connect state (never fall back to SMTC)
+    // 2. Fallback to legacy Spotify Web API Connect state if configured
     if connected {
         if let Ok(Some(api_state)) = state.spotify.get_playback_state().await {
             if api_state.track.is_some() {
@@ -302,15 +521,17 @@ async fn get_now_playing(state: State<'_, AppState>) -> Result<NowPlayingState, 
         return Ok(NowPlayingState::default());
     }
 
-    // 4. Guest mode only: Windows SMTC bridge
-    let smtc_state = tokio::task::spawn_blocking(smtc::read_smtc_state)
-        .await
-        .ok()
-        .flatten();
+    // 3. Guest mode: Windows SMTC bridge
+    if !state.mystify.is_connected().await {
+        let smtc_state = tokio::task::spawn_blocking(smtc::read_smtc_state)
+            .await
+            .ok()
+            .flatten();
 
-    if let Some(st) = smtc_state {
-        spawn_sonora_integrations(&state, st.clone());
-        return Ok(st);
+        if let Some(st) = smtc_state {
+            spawn_sonora_integrations(&state, st.clone());
+            return Ok(st);
+        }
     }
 
     Ok(NowPlayingState::default())
@@ -324,144 +545,47 @@ async fn media_control(
     value_bool: Option<bool>,
     value_str: Option<String>,
 ) -> Result<(), String> {
-    // 1. Route directly to official Spotify Soloist when running & paired
-    if state.soloist.is_paired().await {
-        match action.as_str() {
-            "toggle" => {
-                let snap = state.soloist.get_now_playing().await;
-                if let Some(s) = snap {
-                    if s.is_playing {
-                        state.soloist.pause().await?;
-                    } else {
-                        state.soloist.play(None).await?;
-                    }
-                    return Ok(());
-                }
-            }
-            "play" => {
-                state.soloist.play(None).await?;
-                return Ok(());
-            }
-            "pause" => {
-                state.soloist.pause().await?;
-                return Ok(());
-            }
-            "next" => {
-                state.soloist.next().await?;
-                return Ok(());
-            }
-            "previous" => {
-                state.soloist.previous().await?;
-                return Ok(());
-            }
-            "seek" => {
-                if let Some(ms) = value_u64 {
-                    state.soloist.seek(ms).await?;
-                }
-                return Ok(());
-            }
-            "volume" => {
-                if let Some(vol) = value_u64 {
-                    state.soloist.set_volume(vol as u8).await?;
-                }
-                return Ok(());
-            }
-            "shuffle" => {
-                state
-                    .soloist
-                    .set_shuffle(value_bool.unwrap_or(false))
-                    .await?;
-                return Ok(());
-            }
-            "repeat" => {
-                state
-                    .soloist
-                    .set_repeat(value_str.as_deref().unwrap_or("off"))
-                    .await?;
-                return Ok(());
-            }
-            _ => {}
-        }
+    // 1. Route directly to Mystify Native Engine when active
+    if state.mystify.has_active_track().await {
+        state
+            .mystify
+            .media_control(&action, value_u64, value_bool, value_str.as_deref())
+            .await?;
+        return Ok(());
     }
 
-    // 2. Route to Rustify's built-in Rust librespot audio engine if active
-    if state.native_player.has_active_track().await {
-        match action.as_str() {
-            "toggle" => {
-                let _ = state.native_player.toggle_play_pause().await?;
-                return Ok(());
+    if state.mystify.is_connected().await {
+        if matches!(action.as_str(), "toggle" | "play") {
+            let mut list = state.mystify.get_recently_played().await.unwrap_or_default();
+            if list.is_empty() {
+                list = state.mystify.get_liked_tracks().await.unwrap_or_default();
             }
-            "play" => {
-                state.native_player.play().await?;
-                return Ok(());
-            }
-            "pause" => {
-                state.native_player.pause().await?;
-                return Ok(());
-            }
-            "next" => {
-                let _ = state.native_player.next_track().await?;
-                return Ok(());
-            }
-            "previous" => {
-                let _ = state.native_player.previous_track().await?;
-                return Ok(());
-            }
-            "seek" => {
-                if let Some(ms) = value_u64 {
-                    state.native_player.seek(ms).await?;
-                }
-                return Ok(());
-            }
-            "volume" => {
-                if let Some(vol) = value_u64 {
-                    state.native_player.set_volume(vol as u8).await?;
-                }
-                return Ok(());
-            }
-            "shuffle" => {
+            if let Some((first, rest)) = list.split_first() {
                 state
-                    .native_player
-                    .set_shuffle(value_bool.unwrap_or(false))
-                    .await;
+                    .mystify
+                    .play_track(
+                        first.clone(),
+                        Some(rest.to_vec()),
+                        None,
+                        Some("Tus canciones".to_string()),
+                    )
+                    .await?;
                 return Ok(());
             }
-            "repeat" => {
-                state
-                    .native_player
-                    .set_repeat(value_str.unwrap_or_else(|| "off".to_string()))
-                    .await;
-                return Ok(());
-            }
-            _ => {}
+            return Err("Elige una canción en Inicio, Buscar o Tu Biblioteca para reproducir.".to_string());
+        }
+        if matches!(action.as_str(), "volume" | "shuffle" | "repeat") {
+            state
+                .mystify
+                .media_control(&action, value_u64, value_bool, value_str.as_deref())
+                .await?;
+            return Ok(());
         }
     }
 
     let (connected, _, _, _) = state.spotify.status().await;
 
     if connected {
-        // Auto-start playback of recent or liked tracks natively in Rustify when pressing Play
-        if matches!(action.as_str(), "toggle" | "play") {
-            let mut list = state.spotify.get_recently_played().await.unwrap_or_default();
-            if list.is_empty() {
-                list = state.spotify.get_liked_tracks().await.unwrap_or_default();
-            }
-            if let Some((first, rest)) = list.split_first() {
-                if state.soloist.is_paired().await {
-                    state.soloist.play(Some(&first.uri)).await?;
-                    return Ok(());
-                }
-                if state.native_player.has_cached_credentials() {
-                    state
-                        .native_player
-                        .play_track("", "", first.clone(), Some(rest.to_vec()))
-                        .await?;
-                    return Ok(());
-                }
-            }
-            return Err("Elige una canción en Buscar o Tu Biblioteca para reproducir.".to_string());
-        }
-
         if state
             .spotify
             .player_command(&action, value_u64, value_bool, value_str.clone())
@@ -506,19 +630,6 @@ async fn spotify_login(
         .start_oauth_pkce(client_id, client_secret, redirect_uri)
         .await?;
 
-    // Auto-pair Soloist via Spotify Connect API when running & visible on the account
-    if state.soloist.is_running().await && !state.soloist.is_paired().await {
-        if let Some(dev) = state
-            .spotify
-            .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
-            .await
-        {
-            let _ = state.spotify.transfer_playback(&dev.id, false).await;
-            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
-            let _ = state.soloist.refresh_auth_state().await;
-        }
-    }
-
     Ok((
         tokens
             .user_display_name
@@ -529,150 +640,33 @@ async fn spotify_login(
 
 #[tauri::command]
 async fn spotify_connect_builtin(state: State<'_, AppState>) -> Result<bool, String> {
-    if state.native_player.is_connected().await {
-        return Ok(true);
-    }
-    // 1. Try cached librespot credentials first (instant, zero browser popup!)
-    if state.native_player.has_cached_credentials()
-        && state.native_player.ensure_connected("", "").await.is_ok()
-    {
-        if let Ok(mut guard) = state.settings.write() {
-            guard.playback_engine = "native".to_string();
-            let _ = config::save_settings(&guard);
-        }
-        return Ok(true);
-    }
-
-    // 2. One-click OAuth streaming token for built-in Rust 320k librespot player
-    let token = state.spotify.start_librespot_oauth_token().await?;
-    state.native_player.connect_with_playback_token(&token).await?;
-    if let Ok(mut guard) = state.settings.write() {
-        guard.playback_engine = "native".to_string();
-        let _ = config::save_settings(&guard);
-    }
+    let settings = state.settings.read().map_err(|e| e.to_string())?.clone();
+    state.mystify.try_auto_connect(&settings).await?;
     Ok(true)
 }
 
 #[tauri::command]
 async fn spotify_disconnect_builtin(state: State<'_, AppState>) -> Result<(), String> {
-    state.native_player.disconnect().await;
-    state.native_player.clear_cache().await;
-    Ok(())
+    state.mystify.logout().await
 }
 
 #[tauri::command]
 async fn unified_spotify_login(
     state: State<'_, AppState>,
-    soloist_api_key: String,
-    soloist_exe_path: Option<String>,
-    client_id: String,
-    client_secret: Option<String>,
+    _soloist_api_key: String,
+    _soloist_exe_path: Option<String>,
+    _client_id: String,
+    _client_secret: Option<String>,
     redirect_uri: Option<String>,
 ) -> Result<UnifiedLoginResult, String> {
-    let clean_key = soloist_api_key.trim().to_string();
-    let clean_exe = soloist_exe_path.unwrap_or_default().trim().to_string();
-    let clean_cid = client_id.trim().to_string();
-    let clean_sec = client_secret
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let clean_redir = redirect_uri
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(OAUTH_REDIRECT_URI)
-        .to_string();
-
-    if !clean_cid.is_empty() {
-        if clean_cid == spotify_api::LIBRESPOT_CLIENT_ID {
-            return Err("Usa el Client ID de tu propia app en developer.spotify.com/dashboard.".into());
-        }
-        if !SpotifyClient::looks_like_client_id(&clean_cid) {
-            return Err("El Client ID de Spotify debe tener 32 caracteres hexadecimales.".into());
-        }
-    }
-
-    // 1. Start Soloist if not already running
-    if !state.soloist.is_running().await {
-        if clean_key.is_empty() {
-            return Err("Ingresa tu clave de Spotify Soloist.".into());
-        }
-        state.native_player.disconnect().await;
-        state.soloist.start(&clean_key, &clean_exe).await?;
-    }
-
-    {
-        if let Ok(mut guard) = state.settings.write() {
-            if !clean_key.is_empty() {
-                guard.soloist_api_key = clean_key;
-            }
-            guard.soloist_exe_path = clean_exe.clone();
-            guard.playback_engine = "soloist".to_string();
-            if !clean_cid.is_empty() {
-                guard.spotify_client_id = clean_cid.clone();
-                guard.spotify_client_secret = clean_sec.clone();
-                guard.spotify_redirect_uri = clean_redir.clone();
-            }
-            let _ = config::save_settings(&guard);
-        }
-    }
-
-    // 2. Simultaneously authorize Spotify Web API Library if Client ID is provided and not yet connected
-    let (mut spotify_connected, mut spotify_user, mut spotify_product, _) =
-        state.spotify.status().await;
-
-    if !clean_cid.is_empty() && !spotify_connected {
-        let tokens = state
-            .spotify
-            .start_oauth_pkce(
-                clean_cid,
-                if clean_sec.is_empty() {
-                    None
-                } else {
-                    Some(clean_sec)
-                },
-                Some(clean_redir.clone()),
-            )
-            .await?;
-        spotify_connected = true;
-        spotify_user = Some(
-            tokens
-                .user_display_name
-                .unwrap_or_else(|| "Usuario de Spotify".to_string()),
-        );
-        spotify_product = tokens.user_product;
-    }
-
-    // 3. Auto-activate Soloist device via Spotify Web API if already discoverable, or open Spotify Desktop
-    if spotify_connected && !state.soloist.is_paired().await {
-        for _ in 0..3 {
-            if let Some(dev) = state
-                .spotify
-                .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
-                .await
-            {
-                let _ = state.spotify.transfer_playback(&dev.id, false).await;
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                if state.soloist.refresh_auth_state().await {
-                    break;
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-        }
-    }
-
-    let soloist_status = state.soloist.status(&clean_exe).await;
-    if !soloist_status.paired {
-        let _ = open_spotify_desktop();
-    }
-
+    let settings = state.settings.read().map_err(|e| e.to_string())?.clone();
+    let status = state.mystify.try_auto_connect(&settings).await?;
     Ok(UnifiedLoginResult {
-        soloist_status,
-        spotify_connected,
-        spotify_user,
-        spotify_product,
-        oauth_redirect_uri: clean_redir,
+        soloist_status: mystify_to_legacy_status(&status),
+        spotify_connected: status.connected,
+        spotify_user: status.user_name,
+        spotify_product: status.product,
+        oauth_redirect_uri: redirect_uri.unwrap_or_else(|| OAUTH_REDIRECT_URI.to_string()),
     })
 }
 
@@ -680,6 +674,10 @@ async fn unified_spotify_login(
 async fn spotify_refresh_session(
     state: State<'_, AppState>,
 ) -> Result<(bool, Option<String>, Option<String>), String> {
+    if state.mystify.is_connected().await {
+        let st = state.mystify.status().await;
+        return Ok((st.connected, st.user_name, st.product));
+    }
     let tokens = state.spotify.refresh_access_token(true).await?;
     Ok((
         true,
@@ -710,18 +708,6 @@ async fn spotify_login_with_refresh_token(
         let _ = config::save_settings(&guard);
     }
 
-    if state.soloist.is_running().await && !state.soloist.is_paired().await {
-        if let Some(dev) = state
-            .spotify
-            .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
-            .await
-        {
-            let _ = state.spotify.transfer_playback(&dev.id, false).await;
-            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
-            let _ = state.soloist.refresh_auth_state().await;
-        }
-    }
-
     Ok((
         true,
         tokens.user_display_name,
@@ -743,14 +729,14 @@ async fn install_app_update(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    updater::install_latest_update(app, state.soloist.clone()).await
+    updater::install_latest_update(app, state.mystify.clone()).await
 }
 
 #[tauri::command]
 async fn spotify_logout(state: State<'_, AppState>) -> Result<(), String> {
-    state.native_player.disconnect().await;
-    state.native_player.clear_cache().await;
-    state.spotify.logout().await
+    state.mystify.logout().await?;
+    let _ = state.spotify.logout().await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -758,11 +744,17 @@ async fn spotify_search(
     state: State<'_, AppState>,
     query: String,
 ) -> Result<SearchResults, String> {
+    if state.mystify.is_connected().await {
+        return state.mystify.search(&query).await;
+    }
     state.spotify.search(&query).await
 }
 
 #[tauri::command]
 async fn spotify_get_playlists(state: State<'_, AppState>) -> Result<Vec<PlaylistSummary>, String> {
+    if state.mystify.is_connected().await {
+        return state.mystify.get_playlists().await;
+    }
     state.spotify.get_playlists().await
 }
 
@@ -771,31 +763,47 @@ async fn spotify_get_playlist_tracks(
     state: State<'_, AppState>,
     playlist_id: String,
 ) -> Result<Vec<TrackInfo>, String> {
+    if state.mystify.is_connected().await {
+        return state.mystify.get_playlist_tracks(&playlist_id).await;
+    }
     state.spotify.get_playlist_tracks(&playlist_id).await
 }
 
 #[tauri::command]
 async fn spotify_get_liked_tracks(state: State<'_, AppState>) -> Result<Vec<TrackInfo>, String> {
+    if state.mystify.is_connected().await {
+        return state.mystify.get_liked_tracks().await;
+    }
     state.spotify.get_liked_tracks().await
 }
 
 #[tauri::command]
 async fn spotify_get_recently_played(state: State<'_, AppState>) -> Result<Vec<TrackInfo>, String> {
+    if state.mystify.is_connected().await {
+        return state.mystify.get_recently_played().await;
+    }
     state.spotify.get_recently_played().await
 }
 
 #[tauri::command]
 async fn spotify_get_top_tracks(state: State<'_, AppState>) -> Result<Vec<TrackInfo>, String> {
+    if state.mystify.is_connected().await {
+        if let Ok(recents) = state.mystify.get_recently_played().await {
+            if !recents.is_empty() {
+                return Ok(recents);
+            }
+        }
+        if let Ok(liked) = state.mystify.get_liked_tracks().await {
+            return Ok(liked.into_iter().take(20).collect());
+        }
+    }
     state.spotify.get_top_tracks().await
 }
 
 #[tauri::command]
 async fn spotify_get_queue(state: State<'_, AppState>) -> Result<QueueState, String> {
-    if let Some(q) = state.soloist.get_queue().await {
-        return Ok(q);
-    }
-    if state.native_player.has_active_track().await {
-        return Ok(state.native_player.get_queue().await);
+    if state.mystify.is_connected().await {
+        return state.mystify.get_queue().await;
     }
     state.spotify.get_queue().await
 }
@@ -805,18 +813,42 @@ async fn spotify_add_to_queue(
     state: State<'_, AppState>,
     track: TrackInfo,
 ) -> Result<(), String> {
-    if state.soloist.is_running().await {
-        return state.soloist.add_to_queue(&track.uri).await;
-    }
-    if state.native_player.has_active_track().await {
-        state.native_player.add_to_queue(track).await;
-        return Ok(());
+    if state.mystify.is_connected().await {
+        return state.mystify.add_to_queue(track).await;
     }
     state.spotify.add_to_queue(&track.uri).await
 }
 
 #[tauri::command]
 async fn spotify_get_devices(state: State<'_, AppState>) -> Result<Vec<ConnectDevice>, String> {
+    let mut devices = Vec::new();
+    if state.mystify.is_connected().await {
+        let outputs = MystifyEngine::list_audio_outputs();
+        let active_out = state
+            .settings
+            .read()
+            .ok()
+            .and_then(|s| s.audio_output_device.clone());
+        devices.push(ConnectDevice {
+            id: "mystify_default".to_string(),
+            name: "Este equipo (Mystify Native Audio)".to_string(),
+            device_type: "Computer".to_string(),
+            is_active: active_out.is_none(),
+            volume_percent: 100,
+            is_restricted: false,
+        });
+        for out in outputs {
+            devices.push(ConnectDevice {
+                id: format!("audio_out:{}", out.id),
+                name: out.name,
+                device_type: "Speaker".to_string(),
+                is_active: active_out.as_deref() == Some(out.id.as_str()),
+                volume_percent: 100,
+                is_restricted: false,
+            });
+        }
+        return Ok(devices);
+    }
     state.spotify.get_devices().await
 }
 
@@ -826,7 +858,24 @@ async fn spotify_transfer_playback(
     device_id: String,
     play: bool,
 ) -> Result<(), String> {
-    state.native_player.disconnect().await;
+    if state.mystify.is_connected().await {
+        if device_id == "mystify_default" {
+            state.mystify.set_audio_output(None).await;
+            if let Ok(mut g) = state.settings.write() {
+                g.audio_output_device = None;
+                let _ = config::save_settings(&g);
+            }
+            return Ok(());
+        }
+        if let Some(out_id) = device_id.strip_prefix("audio_out:") {
+            state.mystify.set_audio_output(Some(out_id.to_string())).await;
+            if let Ok(mut g) = state.settings.write() {
+                g.audio_output_device = Some(out_id.to_string());
+                let _ = config::save_settings(&g);
+            }
+            return Ok(());
+        }
+    }
     state.spotify.transfer_playback(&device_id, play).await
 }
 
@@ -837,84 +886,29 @@ async fn spotify_play_track(
     upcoming: Option<Vec<TrackInfo>>,
     context_uri: Option<String>,
 ) -> Result<String, String> {
-    // 1. Prefer official Spotify Soloist headless receiver when running & paired
-    let (connected, _, _, _) = state.spotify.status().await;
-    if state.soloist.is_running().await {
-        if state.soloist.is_paired().await || state.soloist.refresh_auth_state().await {
-            // Preserve playlist/album context via cached Soloist Connect device ID when Spotify API is connected
-            if connected {
-                if let Some(ref ctx) = context_uri {
-                    if !ctx.is_empty() && track.uri.starts_with("spotify:track:") {
-                        if let Some(dev) = state
-                            .spotify
-                            .find_device_by_name(soloist::SOLOIST_DEVICE_NAME)
-                            .await
-                        {
-                            if state
-                                .spotify
-                                .play_uri_on_device(
-                                    Some(&dev.id),
-                                    Some(ctx.clone()),
-                                    Some(track.uri.clone()),
-                                )
-                                .await
-                                .is_ok()
-                            {
-                                return Ok("soloist".to_string());
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Instant local persistent WebSocket play (<2ms!)
-            let target_uri = context_uri
-                .as_deref()
-                .filter(|u| !u.is_empty() && !track.uri.starts_with("spotify:track:"))
-                .unwrap_or(&track.uri);
-            if state.soloist.play(Some(target_uri)).await.is_ok() {
-                return Ok("soloist".to_string());
-            }
-            if target_uri != track.uri && !track.uri.is_empty() {
-                if state.soloist.play(Some(&track.uri)).await.is_ok() {
-                    return Ok("soloist".to_string());
-                }
-            }
-        }
-    }
-
-    // 2. Built-in Rust librespot audio engine (zero Spotify Desktop needed!)
-    if state.native_player.has_cached_credentials() || state.native_player.is_connected().await {
+    // 1. Primary: Mystify Native Rust Audio Engine (PlayPlay + CDN + cpal/WASAPI, zero Soloist!)
+    if state.mystify.is_connected().await {
         if track.uri.starts_with("spotify:track:") {
-            if state
-                .native_player
-                .play_track("", "", track.clone(), upcoming.clone())
-                .await
-                .is_ok()
-            {
-                return Ok("native".to_string());
+            state
+                .mystify
+                .play_track(track, upcoming, context_uri, None)
+                .await?;
+            return Ok("mystify".to_string());
+        }
+        if let Some(ref ctx) = context_uri {
+            if let Some(pl_id) = ctx.strip_prefix("spotify:playlist:") {
+                state.mystify.play_playlist_by_id(pl_id).await?;
+                return Ok("mystify".to_string());
             }
-        } else if connected {
-            if let Some(ref ctx) = context_uri {
-                if let Some(pl_id) = ctx.strip_prefix("spotify:playlist:") {
-                    if let Ok(tracks) = state.spotify.get_playlist_tracks(pl_id).await {
-                        if let Some((first, rest)) = tracks.split_first() {
-                            if state
-                                .native_player
-                                .play_track("", "", first.clone(), Some(rest.to_vec()))
-                                .await
-                                .is_ok()
-                            {
-                                return Ok("native".to_string());
-                            }
-                        }
-                    }
-                }
+            if let Some(al_id) = ctx.strip_prefix("spotify:album:") {
+                state.mystify.play_album_by_id(al_id).await?;
+                return Ok("mystify".to_string());
             }
         }
     }
 
-    // 3. Fallback: try remote Spotify Connect Web API if another device is open
+    // 2. Legacy Spotify Connect Web API fallback
+    let (connected, _, _, _) = state.spotify.status().await;
     if connected {
         if state
             .spotify
@@ -933,8 +927,7 @@ async fn spotify_play_track(
         }
     }
 
-    // 4. Sonora-style Smart Bridge: if no Spotify audio engine is paired/active,
-    // automatically resolve and spool the matching track via YouTube Music so playback NEVER fails!
+    // 3. Smart Bridge via YouTube Music if not logged in to Spotify
     let bridge_enabled = state
         .settings
         .read()
@@ -948,7 +941,6 @@ async fn spotify_play_track(
         };
         if let Ok(res) = youtube_music::search(&query).await {
             if let Some(best) = res.tracks.first() {
-                // Kick off RAM spooling immediately so playback starts instantaneously when frontend opens stream!
                 let _ = youtube_music::get_or_start_spool(&best.id);
                 return Ok(format!("ytm_bridge:{}", best.id));
             }
@@ -956,7 +948,7 @@ async fn spotify_play_track(
     }
 
     Err(
-        "No hay motor de audio activo. Activa el Reproductor Integrado en Rust (1 clic), empareja Spotify Soloist o activa Smart Bridge en Ajustes."
+        "Inicia sesión con tu cuenta de Spotify en 1 clic (sin Soloist ni claves) para reproducir audio nativo."
             .to_string(),
     )
 }
@@ -967,6 +959,33 @@ async fn spotify_play_uri(
     context_uri: Option<String>,
     track_uri: Option<String>,
 ) -> Result<(), String> {
+    if state.mystify.is_connected().await {
+        if let Some(ctx) = context_uri.as_deref() {
+            if let Some(pl_id) = ctx.strip_prefix("spotify:playlist:") {
+                return state.mystify.play_playlist_by_id(pl_id).await;
+            }
+            if let Some(al_id) = ctx.strip_prefix("spotify:album:") {
+                return state.mystify.play_album_by_id(al_id).await;
+            }
+        }
+        if let Some(tr) = track_uri {
+            let info = TrackInfo {
+                id: tr.rsplit(':').next().unwrap_or(&tr).to_string(),
+                uri: tr,
+                title: String::new(),
+                artist: String::new(),
+                album: String::new(),
+                duration_ms: 0,
+                cover_url: None,
+                source: "spotify_api".to_string(),
+                local_path: None,
+                explicit: false,
+                artist_id: None,
+                album_id: None,
+            };
+            return state.mystify.play_track(info, None, context_uri, None).await;
+        }
+    }
     state.spotify.play_uri(context_uri, track_uri).await
 }
 
@@ -976,17 +995,67 @@ async fn spotify_set_liked(
     track_id: String,
     liked: bool,
 ) -> Result<(), String> {
+    if state.mystify.is_connected().await {
+        return state.mystify.set_liked(&track_id, liked).await;
+    }
     state.spotify.set_track_liked(&track_id, liked).await
 }
 
 #[tauri::command]
 async fn get_lyrics(
+    state: State<'_, AppState>,
     artist: String,
     track: String,
     album: Option<String>,
     duration_ms: Option<u64>,
     local_path: Option<String>,
+    track_uri: Option<String>,
 ) -> Result<LyricsResponse, String> {
+    // 1. Prefer Mystify's concurrent multi-source lyrics (Spotify + LyricsPlus + BiniLyrics + LRCLIB + CJK readings)
+    if local_path.as_deref().unwrap_or("").is_empty() && state.mystify.is_connected().await {
+        if let Some(res) = state
+            .mystify
+            .get_lyrics(
+                track_uri.as_deref(),
+                &artist,
+                &track,
+                album.as_deref(),
+                duration_ms,
+            )
+            .await
+        {
+            if res.synced || !track_uri.as_deref().unwrap_or("").starts_with("ytm:track:") {
+                return Ok(res);
+            }
+        }
+    }
+    // 2. Aeri native YouTube Music timed lyrics (ANDROID_MUSIC timedLyricsModel, no external proxy)
+    if let Some(vid) = track_uri
+        .as_deref()
+        .and_then(|u| u.strip_prefix("ytm:track:"))
+    {
+        if let Some(yt_lyrics) = youtube_music::get_timed_lyrics(vid, &artist, &track).await {
+            if yt_lyrics.synced {
+                return Ok(yt_lyrics);
+            }
+            // If YTM only had plain lyrics, check LRCLIB first for synced lyrics before returning plain
+            if let Ok(lrc) = lyrics::fetch_lyrics_with_local_path(
+                &artist,
+                &track,
+                album.as_deref(),
+                duration_ms,
+                local_path.as_deref(),
+            )
+            .await
+            {
+                if lrc.synced {
+                    return Ok(lrc);
+                }
+            }
+            return Ok(yt_lyrics);
+        }
+    }
+    // 3. Fallback to Rustify's local LRC / LRCLIB fetcher
     lyrics::fetch_lyrics_with_local_path(
         &artist,
         &track,
@@ -1064,6 +1133,9 @@ async fn spotify_get_artist_page(
     state: State<'_, AppState>,
     artist_id: String,
 ) -> Result<ArtistPage, String> {
+    if state.mystify.is_connected().await {
+        return state.mystify.get_artist_page(&artist_id).await;
+    }
     state.spotify.get_artist_page(&artist_id).await
 }
 
@@ -1072,11 +1144,17 @@ async fn spotify_get_album_page(
     state: State<'_, AppState>,
     album_id: String,
 ) -> Result<AlbumPage, String> {
+    if state.mystify.is_connected().await {
+        return state.mystify.get_album_page(&album_id).await;
+    }
     state.spotify.get_album_page(&album_id).await
 }
 
 #[tauri::command]
 async fn spotify_get_new_releases(state: State<'_, AppState>) -> Result<Vec<AlbumSummary>, String> {
+    if state.mystify.is_connected().await {
+        return state.mystify.get_new_releases().await;
+    }
     state.spotify.get_new_releases().await
 }
 
@@ -1087,6 +1165,13 @@ async fn spotify_get_radio(
     artist_id: Option<String>,
     artist_name: String,
 ) -> Result<Vec<TrackInfo>, String> {
+    if state.mystify.is_connected().await {
+        if let Ok(list) = state.mystify.get_autoplay_radio(&seed_track_id).await {
+            if !list.is_empty() {
+                return Ok(list);
+            }
+        }
+    }
     state
         .spotify
         .get_radio_tracks(&seed_track_id, artist_id.as_deref(), &artist_name)
@@ -1130,6 +1215,132 @@ async fn ytm_prefetch(video_ids: Vec<String>) {
 #[tauri::command]
 fn ytm_get_stream_codec(video_id: String) -> Option<String> {
     youtube_music::get_spool_codec(&video_id)
+}
+
+// ==================== AERI YTM & SMART LISTENING COMMANDS ====================
+
+#[tauri::command]
+async fn aeri_sponsorblock_segments(video_id: String) -> Vec<SponsorBlockSegment> {
+    aeri_features::fetch_sponsorblock_segments(&video_id).await
+}
+
+#[tauri::command]
+async fn aeri_resolve_link(text: String) -> Option<ResolvedMusicLink> {
+    aeri_features::resolve_music_link(&text).await
+}
+
+#[tauri::command]
+fn aeri_set_keep_awake(playing: bool, keep_screen_on: bool) {
+    aeri_features::set_keep_awake(playing, keep_screen_on);
+}
+
+#[tauri::command]
+async fn ytm_get_moods() -> Result<Vec<YtmMoodGroup>, String> {
+    youtube_music::get_moods().await
+}
+
+#[tauri::command]
+async fn ytm_get_mood_sections(params: String) -> Result<Vec<YtmHomeSection>, String> {
+    youtube_music::get_mood_sections(&params).await
+}
+
+#[tauri::command]
+async fn ytm_get_charts(country: Option<String>) -> Result<Vec<YtmHomeSection>, String> {
+    youtube_music::get_charts(country.as_deref()).await
+}
+
+#[tauri::command]
+async fn ytm_search_suggestions(input: String) -> Result<Vec<String>, String> {
+    youtube_music::get_search_suggestions(&input).await
+}
+
+#[tauri::command]
+async fn ytm_get_comments(video_id: String) -> Result<Vec<YtmComment>, String> {
+    youtube_music::get_comments(&video_id).await
+}
+
+#[tauri::command]
+async fn ytm_get_track_info(video_id: String) -> Result<TrackInfo, String> {
+    youtube_music::get_track_info(&video_id).await
+}
+
+#[tauri::command]
+async fn ytm_download_track(track: TrackInfo) -> Result<YtmDownloadEntry, String> {
+    youtube_music::download_track(track).await
+}
+
+#[tauri::command]
+fn ytm_list_downloads() -> Vec<YtmDownloadEntry> {
+    youtube_music::list_downloads()
+}
+
+#[tauri::command]
+fn ytm_delete_download(video_id: String) -> Result<(), String> {
+    youtube_music::delete_download(&video_id)
+}
+
+#[tauri::command]
+async fn aeri_transfer_spotify_playlist_to_ytm(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    target_name: String,
+) -> Result<(YtmPlaylist, usize, usize), String> {
+    let source_tracks: Vec<TrackInfo> = if playlist_id == "liked" {
+        if state.mystify.is_connected().await {
+            state.mystify.get_liked_tracks().await?
+        } else {
+            state.spotify.get_liked_tracks().await?
+        }
+    } else if state.mystify.is_connected().await {
+        state.mystify.get_playlist_tracks(&playlist_id).await?
+    } else {
+        state.spotify.get_playlist_tracks(&playlist_id).await?
+    };
+
+    let total = source_tracks.len();
+    if total == 0 {
+        return Err("La playlist de Spotify no contiene pistas para transferir.".to_string());
+    }
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut handles = Vec::with_capacity(total.min(80));
+    for (idx, tr) in source_tracks.into_iter().take(80).enumerate() {
+        let permit_sem = Arc::clone(&sem);
+        let q = format!("{} {}", tr.artist.trim(), tr.title.trim())
+            .trim()
+            .to_string();
+        handles.push(tokio::spawn(async move {
+            let _permit = permit_sem.acquire_owned().await.ok()?;
+            if q.is_empty() {
+                return None;
+            }
+            let res = youtube_music::search(&q).await.ok()?;
+            let matched = res.tracks.into_iter().next()?;
+            Some((idx, matched))
+        }));
+    }
+
+    let mut pairs: Vec<(usize, TrackInfo)> = Vec::new();
+    for h in handles {
+        if let Ok(Some(pair)) = h.await {
+            pairs.push(pair);
+        }
+    }
+    pairs.sort_by_key(|(idx, _)| *idx);
+    let matched_tracks: Vec<TrackInfo> = pairs.into_iter().map(|(_, t)| t).collect();
+    let matched_count = matched_tracks.len();
+
+    let pl_name = if target_name.trim().is_empty() {
+        "Importada de Spotify".to_string()
+    } else {
+        target_name.trim().to_string()
+    };
+    let created = ytm_playlists::create_playlist(
+        &pl_name,
+        &format!("Transferida desde Spotify ({matched_count}/{total} canciones)"),
+        matched_tracks,
+    )?;
+    Ok((created, matched_count, total))
 }
 
 #[tauri::command]
@@ -1229,6 +1440,7 @@ async fn report_playback_activity(
         .read()
         .map_err(|e| e.to_string())?
         .clone();
+    aeri_features::set_keep_awake(is_playing, settings.keep_screen_awake);
     state
         .discord_rpc
         .sync_presence(&settings, track.as_ref(), is_playing, progress_ms, duration_ms)
@@ -1697,8 +1909,6 @@ pub fn run() {
     }
     updater::cleanup_old_update_files();
     let settings = config::load_settings();
-    let initial_soloist_key = settings.soloist_api_key.clone();
-    let initial_soloist_exe = settings.soloist_exe_path.clone();
     let restored_tokens = config::load_tokens();
     let media_state = MediaServerState::default();
     media_state.sync_allowed_paths(&settings, &[]);
@@ -1707,8 +1917,7 @@ pub fn run() {
         media_port: RwLock::new(0),
         media_state: media_state.clone(),
         spotify: Arc::new(SpotifyClient::with_initial_tokens(restored_tokens)),
-        native_player: NativeAudioPlayer::new(),
-        soloist: SoloistManager::new(),
+        mystify: MystifyEngine::new(),
         discord_rpc: Arc::new(DiscordRpcManager::new()),
         scrobble: Arc::new(ScrobbleManager::new()),
         lan_jam: Arc::new(LanJamManager::new()),
@@ -1856,9 +2065,12 @@ pub fn run() {
             let bridge_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let st = bridge_handle.state::<AppState>();
-                st.soloist.set_app_handle(bridge_handle.clone()).await;
-                st.native_player.set_app_handle(bridge_handle.clone()).await;
+                st.mystify.set_app_handle(bridge_handle.clone()).await;
                 st.lan_jam.set_app_handle(bridge_handle.clone());
+                let cfg = st.settings.read().ok().map(|g| g.clone());
+                if let Some(cfg) = cfg {
+                    let _ = st.mystify.try_auto_connect(&cfg).await;
+                }
             });
 
             tauri::async_runtime::spawn(async move {
@@ -1913,16 +2125,6 @@ pub fn run() {
                 youtube_music::prewarm();
             });
 
-            let soloist_handle = app.handle().clone();
-            let solo_key = initial_soloist_key.clone();
-            let solo_exe = initial_soloist_exe.clone();
-            tauri::async_runtime::spawn(async move {
-                let st = soloist_handle.state::<AppState>();
-                if !solo_key.trim().is_empty() {
-                    let _ = st.soloist.start(&solo_key, &solo_exe).await;
-                }
-            });
-
             let refresh_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let spotify = {
@@ -1962,9 +2164,9 @@ pub fn run() {
             // Reclaim cold startup/JIT working-set pages once settled, then keep footprint low when idle
             let mem_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let (soloist, native) = {
+                let mystify = {
                     let st = mem_handle.state::<AppState>();
-                    (st.soloist.clone(), st.native_player.clone())
+                    st.mystify.clone()
                 };
                 tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
                 let _ = tokio::task::spawn_blocking(move || {
@@ -1974,7 +2176,7 @@ pub fn run() {
 
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-                    let active = soloist.is_actively_playing().await || native.is_playing().await;
+                    let active = mystify.is_playing().await;
                     let include_children = !perf::is_window_focused() || !perf::is_window_visible();
                     let _ = tokio::task::spawn_blocking(move || {
                         perf::trim_working_set(include_children, active);
@@ -1987,6 +2189,31 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_info,
+            mystify_status,
+            mystify_try_auto_login,
+            mystify_start_device_login,
+            mystify_poll_device_login,
+            mystify_logout,
+            mystify_get_home,
+            mystify_get_library,
+            mystify_play_next,
+            mystify_play_once,
+            mystify_play_upcoming,
+            mystify_move_upcoming,
+            mystify_remove_upcoming,
+            mystify_clear_queue,
+            mystify_undo_queue,
+            mystify_set_audio_quality,
+            mystify_set_normalization,
+            mystify_set_shuffle_mode,
+            mystify_set_keep_queue,
+            mystify_configure_eq,
+            mystify_set_pitch,
+            mystify_read_spectrum,
+            mystify_list_audio_outputs,
+            mystify_set_audio_output,
+            mystify_set_ab_repeat,
+            mystify_stop_playback,
             save_app_settings,
             minimize_main_window,
             set_ui_visibility,
@@ -2057,6 +2284,19 @@ pub fn run() {
             ytm_get_radio,
             ytm_prefetch,
             ytm_get_stream_codec,
+            aeri_sponsorblock_segments,
+            aeri_resolve_link,
+            aeri_set_keep_awake,
+            ytm_get_moods,
+            ytm_get_mood_sections,
+            ytm_get_charts,
+            ytm_search_suggestions,
+            ytm_get_comments,
+            ytm_get_track_info,
+            ytm_download_track,
+            ytm_list_downloads,
+            ytm_delete_download,
+            aeri_transfer_spotify_playlist_to_ytm,
             ytm_list_playlists,
             ytm_create_playlist,
             ytm_rename_playlist,
@@ -2130,9 +2370,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requiere soloist.exe instalado en el sistema"]
-    fn test_soloist_binary_discovery() {
-        let found = soloist::discover_soloist_exe("");
-        assert!(found.is_some(), "Expected soloist.exe to be auto-discovered on this system");
+    fn test_audio_outputs_enumeration() {
+        let _ = MystifyEngine::list_audio_outputs();
     }
 }

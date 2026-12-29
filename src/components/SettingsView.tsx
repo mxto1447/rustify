@@ -3,9 +3,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Activity,
-  Check,
   CheckCircle2,
-  Copy,
   ExternalLink,
   FolderOpen,
   Gamepad2,
@@ -19,30 +17,16 @@ import {
   Radio,
   RefreshCw,
   Sliders,
-  Square,
   Wallpaper,
 } from "lucide-react";
 import { api, isTauriRuntime } from "../api";
+import { MYSTIFY_THEMES } from "../themes";
 import type {
   AppSettings,
   ScrobbleStatus,
   SoloistStatus,
   WallpaperEngineStatus,
 } from "../types";
-
-const SOLOIST_KEY_URL = "https://developer.spotify.com/dashboard/soloist";
-const SPOTIFY_DASHBOARD_URL = "https://developer.spotify.com/dashboard";
-
-const THEME_SWATCHES: { id: string; label: string; color: string; bg: string }[] = [
-  { id: "adaptive", label: "Obsidian V2 (Adaptativo)", color: "#2dd4bf", bg: "#07090f" },
-  { id: "aurora", label: "Aurora Boreal", color: "#2dd4bf", bg: "#060b16" },
-  { id: "sunset", label: "Amber Sunset", color: "#fb923c", bg: "#120b09" },
-  { id: "midnight", label: "Medianoche", color: "#6366f1", bg: "#080c18" },
-  { id: "oled", label: "OLED Puro", color: "#ffffff", bg: "#000000" },
-  { id: "nord", label: "Nord Ártico", color: "#88c0d0", bg: "#141922" },
-  { id: "rose", label: "Rosa Neón", color: "#f43f5e", bg: "#140910" },
-  { id: "emerald", label: "Esmeralda", color: "#10b981", bg: "#07120e" },
-];
 
 interface Props {
   settings: AppSettings;
@@ -79,13 +63,9 @@ interface Props {
 
 export const SettingsView: React.FC<Props> = ({
   settings,
-  clientId,
-  redirectUri,
   spotifyConnected,
   spotifyUser,
   spotifyProduct,
-  soloistApiKey,
-  soloistExePath,
   soloistStatus,
   builtinReady = false,
   weStatus,
@@ -93,34 +73,17 @@ export const SettingsView: React.FC<Props> = ({
   guestMode = false,
   onUpdateSettings,
   onShowToast,
-  onLogin,
   onRefreshSession,
-  onLoginWithRefreshToken,
   onLogout,
-  onStartSoloist,
-  onStopSoloist,
-  onActivateSoloist,
   onConnectBuiltin,
-  onDisconnectBuiltin,
-  onOpenSpotifyDesktop,
   onOpenLoginWizard,
   onOpenJam,
   onAddLocalFolder,
   onRescanLocal,
 }) => {
   const [tab, setTab] = useState<"accounts" | "audio" | "appearance" | "integrations">("accounts");
-  const [inputCid, setInputCid] = useState(clientId);
-  const [inputRedirect, setInputRedirect] = useState(
-    redirectUri || "http://127.0.0.1:5173/callback"
-  );
-  const [inputRefreshToken, setInputRefreshToken] = useState("");
   const [refreshBusy, setRefreshBusy] = useState(false);
-  const [inputSoloKey, setInputSoloKey] = useState(soloistApiKey);
-  const [inputSoloExe, setInputSoloExe] = useState(soloistExePath);
-  const [busy, setBusy] = useState(false);
-  const [soloBusy, setSoloBusy] = useState(false);
   const [builtinBusy, setBuiltinBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [autostart, setAutostart] = useState(settings.open_at_login);
   const [scrobbleInfo, setScrobbleInfo] = useState<ScrobbleStatus | null>(null);
   const [lfmToken, setLfmToken] = useState<string | null>(null);
@@ -130,22 +93,6 @@ export const SettingsView: React.FC<Props> = ({
     void api.getAutostartEnabled().then(setAutostart).catch(() => {});
     void api.scrobbleStatus().then(setScrobbleInfo).catch(() => {});
   }, []);
-
-  useEffect(() => {
-    if (clientId) setInputCid(clientId);
-  }, [clientId]);
-
-  useEffect(() => {
-    if (redirectUri) setInputRedirect(redirectUri);
-  }, [redirectUri]);
-
-  useEffect(() => {
-    if (soloistApiKey) setInputSoloKey(soloistApiKey);
-  }, [soloistApiKey]);
-
-  useEffect(() => {
-    if (soloistExePath) setInputSoloExe(soloistExePath);
-  }, [soloistExePath]);
 
   const openExternal = async (url: string) => {
     if (isTauriRuntime()) {
@@ -157,39 +104,6 @@ export const SettingsView: React.FC<Props> = ({
       }
     }
     window.open(url, "_blank", "noopener,noreferrer");
-  };
-
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(inputRedirect);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
-  };
-
-  const handleConnect = async () => {
-    setBusy(true);
-    try {
-      await onLogin(inputCid, "", inputRedirect);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleStartSoloist = async () => {
-    setSoloBusy(true);
-    try {
-      await onStartSoloist(inputSoloKey, inputSoloExe);
-    } finally {
-      setSoloBusy(false);
-    }
-  };
-
-  const handleStopSoloist = async () => {
-    setSoloBusy(true);
-    try {
-      await onStopSoloist();
-    } finally {
-      setSoloBusy(false);
-    }
   };
 
   const handlePickLocalFolder = async () => {
@@ -258,24 +172,22 @@ export const SettingsView: React.FC<Props> = ({
           {/* System Health Panel */}
           <div className="health-grid">
             <div className="health-card">
-              <span className={`health-dot ${soloistStatus?.paired ? "ok" : soloistStatus?.running ? "warn" : "off"}`} />
+              <span className={`health-dot ${builtinReady ? "ok" : "off"}`} />
               <div>
-                <div style={{ fontSize: 12.5, fontWeight: 700 }}>Spotify Soloist</div>
+                <div style={{ fontSize: 12.5, fontWeight: 700 }}>Mystify Native Audio</div>
                 <div style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
-                  {soloistStatus?.paired
-                    ? `Conectado (${soloistStatus.stream_quality || "Lossless"})`
-                    : soloistStatus?.running
-                      ? "Esperando vinculación"
-                      : "Opcional (Inactivo)"}
+                  {builtinReady
+                    ? `Activo (${soloistStatus?.stream_quality || "Rust Audio"})`
+                    : "Inicia sesión para activar"}
                 </div>
               </div>
             </div>
             <div className="health-card">
               <span className={`health-dot ${spotifyConnected ? "ok" : "off"}`} />
               <div>
-                <div style={{ fontSize: 12.5, fontWeight: 700 }}>Spotify Web API</div>
+                <div style={{ fontSize: 12.5, fontWeight: 700 }}>Cuenta Spotify</div>
                 <div style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
-                  {spotifyConnected ? spotifyUser || "Autorizada" : "Sin sesión (Opcional)"}
+                  {spotifyConnected ? spotifyUser || "Conectada" : "Sin sesión"}
                 </div>
               </div>
             </div>
@@ -303,12 +215,12 @@ export const SettingsView: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Built-in Rust 320k librespot Player (1-click, no Spotify Desktop required) */}
+          {/* Mystify Native Rust Engine Account Card (NO Soloist, NO Developer Client ID!) */}
           <div className="glass-panel" style={{ marginBottom: 16 }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 8 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 15 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15.5 }}>
                 <Play size={16} color="var(--accent)" />
-                Reproductor Integrado en Rust (320 kbps Ogg · 1 clic)
+                Motor Nativo Mystify (Rust · Sin Soloist)
               </div>
               <span
                 style={{
@@ -316,206 +228,15 @@ export const SettingsView: React.FC<Props> = ({
                   fontWeight: 600,
                   padding: "4px 10px",
                   borderRadius: 999,
-                  background: builtinReady ? "rgba(29, 185, 84, 0.18)" : "rgba(255, 255, 255, 0.08)",
+                  background: builtinReady ? "rgba(59, 228, 119, 0.18)" : "rgba(255, 255, 255, 0.08)",
                   color: builtinReady ? "#3be477" : "var(--ink-secondary)",
                 }}
               >
-                {builtinReady ? "Activo · 320k Gapless" : "Disponible"}
+                {builtinReady ? "Conectado · Reproducción Nativa" : "Desconectado"}
               </span>
-            </div>
-            <p style={{ fontSize: 13, color: "var(--ink-secondary)", lineHeight: 1.55, marginBottom: 12 }}>
-              Reproduce pistas de Spotify directamente dentro de Rustify usando el motor nativo <code>librespot</code> en Rust con precarga gapless y sin necesitar Spotify Desktop ni clave Soloist (requiere Spotify Premium).
-            </p>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {onConnectBuiltin && (
-                <button
-                  type="button"
-                  className={`glass-btn ${builtinReady ? "" : "primary"}`}
-                  disabled={builtinBusy}
-                  onClick={async () => {
-                    setBuiltinBusy(true);
-                    try {
-                      await onConnectBuiltin();
-                    } finally {
-                      setBuiltinBusy(false);
-                    }
-                  }}
-                >
-                  {builtinBusy ? <Loader2 size={14} className="spin" /> : <Play size={14} />}
-                  {builtinReady ? "Reconectar motor Rust 320k" : "Activar Reproductor Integrado (1 clic)"}
-                </button>
-              )}
-              {builtinReady && onDisconnectBuiltin && (
-                <button
-                  type="button"
-                  className="glass-btn"
-                  disabled={builtinBusy}
-                  onClick={async () => {
-                    setBuiltinBusy(true);
-                    try {
-                      await onDisconnectBuiltin();
-                    } finally {
-                      setBuiltinBusy(false);
-                    }
-                  }}
-                >
-                  <Square size={13} />
-                  Desconectar
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Soloist */}
-          <div className="glass-panel" style={{ marginBottom: 16 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 8 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 15 }}>
-                <Radio size={17} color="#1DB954" />
-                Spotify Soloist (Lossless 24-bit oficial)
-              </div>
-              <span
-                style={{
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  padding: "4px 10px",
-                  borderRadius: 999,
-                  background: soloistStatus?.paired
-                    ? "rgba(29, 185, 84, 0.18)"
-                    : soloistStatus?.running
-                      ? "rgba(251, 191, 36, 0.16)"
-                      : "rgba(255, 255, 255, 0.08)",
-                  color: soloistStatus?.paired
-                    ? "#3be477"
-                    : soloistStatus?.running
-                      ? "#fde68a"
-                      : "var(--ink-secondary)",
-                }}
-              >
-                {soloistStatus?.paired
-                  ? `Listo · ${soloistStatus.stream_quality || "Lossless"}`
-                  : soloistStatus?.running
-                    ? "Esperando vinculación en Spotify"
-                    : soloistStatus?.installed
-                      ? "Instalado (Apagado)"
-                      : "Descarga automática"}
-              </span>
-            </div>
-
-            <p style={{ fontSize: 13, color: "var(--ink-secondary)", lineHeight: 1.55, marginBottom: 12 }}>
-              Ejecuta el receptor oficial de Spotify como <strong>"{soloistStatus?.device_name || "Rustify Soloist"}"</strong> sobre WebSocket local.
-            </p>
-
-            {soloistStatus?.running && !soloistStatus?.paired && (
-              <div className="pairing-box" style={{ marginBottom: 12 }}>
-                <div className="pairing-title">
-                  <Loader2 size={14} className="spin" />
-                  Vinculación única requerida por Spotify Soloist
-                </div>
-                <p className="pairing-desc">
-                  Abre Spotify Desktop o móvil en la misma red y selecciona{" "}
-                  <strong>{soloistStatus.device_name}</strong> en la lista de dispositivos.
-                </p>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button type="button" className="glass-btn primary" onClick={() => void onActivateSoloist()}>
-                    <RefreshCw size={13} />
-                    Comprobar / Transferir a Soloist
-                  </button>
-                  <button type="button" className="glass-btn" onClick={onOpenSpotifyDesktop}>
-                    Abrir Spotify Desktop
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {soloistStatus?.last_error && (
-              <div className="login-error" style={{ marginBottom: 12 }}>
-                {soloistStatus.last_error}
-              </div>
-            )}
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <span style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
-                  Clave personal de Spotify Soloist:
-                </span>
-                <button
-                  type="button"
-                  className="section-link"
-                  onClick={() => void openExternal(SOLOIST_KEY_URL)}
-                >
-                  <ExternalLink size={12} />
-                  Obtener clave
-                </button>
-              </div>
-
-              <input
-                type="password"
-                className="text-input"
-                value={inputSoloKey}
-                onChange={(e) => setInputSoloKey(e.target.value)}
-                placeholder="Pega tu Soloist API Key..."
-                style={{ fontFamily: "var(--font-mono)", fontSize: 12.5 }}
-              />
-
-              <input
-                type="text"
-                className="text-input"
-                value={inputSoloExe}
-                onChange={(e) => setInputSoloExe(e.target.value)}
-                placeholder={soloistStatus?.exe_path || "Ruta de soloist.exe (opcional — descarga automática)"}
-                style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}
-              />
-
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 2 }}>
-                <button
-                  type="button"
-                  className="glass-btn primary"
-                  disabled={soloBusy || !inputSoloKey.trim()}
-                  onClick={() => void handleStartSoloist()}
-                >
-                  <Play size={14} fill="currentColor" />
-                  {soloBusy
-                    ? "Iniciando..."
-                    : soloistStatus?.running
-                      ? "Reiniciar Soloist"
-                      : "Iniciar Spotify Soloist"}
-                </button>
-
-                {soloistStatus?.running && (
-                  <>
-                    <button type="button" className="glass-btn" onClick={() => void onActivateSoloist()}>
-                      <CheckCircle2 size={14} color="#3be477" />
-                      Transferir reproducción aquí
-                    </button>
-                    <button type="button" className="glass-btn" disabled={soloBusy} onClick={() => void handleStopSoloist()}>
-                      <Square size={13} fill="currentColor" />
-                      Cerrar sesión en Rustify
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Web API Account */}
-          <div className="glass-panel">
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
-              <div style={{ fontWeight: 600, fontSize: 15 }}>
-                Cuenta Spotify (Catálogo, Búsqueda y Playlists)
-              </div>
-              {!spotifyConnected && (
-                <button
-                  type="button"
-                  className="section-link"
-                  onClick={() => void openExternal(SPOTIFY_DASHBOARD_URL)}
-                >
-                  <ExternalLink size={12} />
-                  Spotify Developer Dashboard
-                </button>
-              )}
             </div>
             <p style={{ fontSize: 13, color: "var(--ink-secondary)", lineHeight: 1.55, marginBottom: 14 }}>
-              Autoriza en Spotify la lectura de tu biblioteca y playlists privadas.
+              Reproduce audio directamente desde Rust con descifrado PlayPlay y streaming CDN (FLAC Lossless en Premium, Ogg Vorbis 320/160/96 kbps en Free y Premium), sin usar <code>soloist.exe</code> ni claves de desarrollador.
             </p>
 
             {spotifyConnected ? (
@@ -534,10 +255,10 @@ export const SettingsView: React.FC<Props> = ({
               >
                 <div>
                   <div style={{ fontWeight: 700, fontSize: 14 }}>
-                    Conectado como {spotifyUser || "Usuario"}
+                    Conectado como {spotifyUser || "Usuario de Spotify"}
                   </div>
                   <div style={{ fontSize: 12, color: "var(--ink-secondary)", marginTop: 2 }}>
-                    Plan: {spotifyProduct || "Spotify"} · Web API activa
+                    Plan: {spotifyProduct || "Spotify"} · Calidad: {settings.audio_quality || "auto"}
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 8 }}>
@@ -555,7 +276,7 @@ export const SettingsView: React.FC<Props> = ({
                     }}
                   >
                     <RefreshCw size={13} className={refreshBusy ? "spin" : ""} />
-                    {refreshBusy ? "Renovando…" : "Renovar token"}
+                    {refreshBusy ? "Comprobando…" : "Sincronizar"}
                   </button>
                   <button type="button" className="glass-btn" onClick={() => void onLogout()}>
                     <LogOut size={14} />
@@ -564,69 +285,31 @@ export const SettingsView: React.FC<Props> = ({
                 </div>
               </div>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <input
-                    type="text"
-                    className="text-input"
-                    value={inputRedirect}
-                    onChange={(e) => setInputRedirect(e.target.value)}
-                    style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}
-                  />
-                  <button type="button" className="glass-btn" onClick={() => void handleCopy()}>
-                    {copied ? <Check size={14} color="#3be477" /> : <Copy size={14} />}
-                    {copied ? "Copiado" : "Copiar URI"}
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                {onOpenLoginWizard && (
+                  <button type="button" className="glass-btn primary" onClick={onOpenLoginWizard}>
+                    <LogIn size={14} />
+                    Iniciar sesión con Spotify (1 clic)
                   </button>
-                </div>
-
-                <input
-                  type="text"
-                  className="text-input"
-                  value={inputCid}
-                  onChange={(e) => setInputCid(e.target.value)}
-                  placeholder="Client ID (32 caracteres hexadecimales)"
-                  style={{ fontFamily: "var(--font-mono)", fontSize: 12.5 }}
-                />
-
-                <input
-                  type="password"
-                  className="text-input"
-                  value={inputRefreshToken}
-                  onChange={(e) => setInputRefreshToken(e.target.value)}
-                  placeholder="Refresh Token (opcional, para conectar sin navegador)"
-                  style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}
-                />
-
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                )}
+                {onConnectBuiltin && (
                   <button
                     type="button"
-                    className="glass-btn primary"
-                    disabled={busy || !inputCid.trim()}
-                    onClick={() => void handleConnect()}
+                    className="glass-btn"
+                    disabled={builtinBusy}
+                    onClick={async () => {
+                      setBuiltinBusy(true);
+                      try {
+                        await onConnectBuiltin();
+                      } finally {
+                        setBuiltinBusy(false);
+                      }
+                    }}
                   >
-                    <LogIn size={14} />
-                    {busy ? "Esperando a Spotify…" : "Autorizar biblioteca"}
+                    {builtinBusy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                    Detectar sesión de Spotify Desktop
                   </button>
-                  {inputRefreshToken.trim() && (
-                    <button
-                      type="button"
-                      className="glass-btn"
-                      disabled={refreshBusy || !inputCid.trim()}
-                      onClick={async () => {
-                        setRefreshBusy(true);
-                        try {
-                          await onLoginWithRefreshToken(inputCid, inputRefreshToken);
-                          setInputRefreshToken("");
-                        } finally {
-                          setRefreshBusy(false);
-                        }
-                      }}
-                    >
-                      <RefreshCw size={13} />
-                      {refreshBusy ? "Conectando…" : "Conectar con Refresh Token"}
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
             )}
           </div>
@@ -688,6 +371,74 @@ export const SettingsView: React.FC<Props> = ({
                   {settings.smart_spotify_bridge !== false ? "Activo" : "Off"}
                 </button>
               </div>
+            </div>
+          </div>
+
+          <div className="glass-panel" style={{ marginBottom: 16 }}>
+            <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 6 }}>
+              Aeri Smart Listening & YouTube Music
+            </div>
+            <p style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginBottom: 14 }}>
+              Funciones inteligentes portadas de Aeri: SponsorBlock, Keep Awake en Windows, modo vinilo/tono en velocidad, salto de silencios y filtro de contenido explícito.
+            </p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className={`glass-btn ${settings.sponsorblock_enabled !== false ? "primary" : ""}`}
+                onClick={() =>
+                  onUpdateSettings({
+                    sponsorblock_enabled: settings.sponsorblock_enabled === false,
+                  })
+                }
+              >
+                SponsorBlock (saltar intros/anuncios YTM):{" "}
+                {settings.sponsorblock_enabled !== false ? "Activo" : "Off"}
+              </button>
+              <button
+                type="button"
+                className={`glass-btn ${settings.skip_silence ? "primary" : ""}`}
+                onClick={() => onUpdateSettings({ skip_silence: !settings.skip_silence })}
+              >
+                Saltar silencio final: {settings.skip_silence ? "Activo" : "Off"}
+              </button>
+              <button
+                type="button"
+                className={`glass-btn ${settings.preserve_pitch_on_speed !== false ? "primary" : ""}`}
+                onClick={() =>
+                  onUpdateSettings({
+                    preserve_pitch_on_speed: settings.preserve_pitch_on_speed === false,
+                  })
+                }
+              >
+                Preservar tono en velocidad:{" "}
+                {settings.preserve_pitch_on_speed !== false ? "Sí (Normal)" : "No (Efecto Vinilo)"}
+              </button>
+              <button
+                type="button"
+                className={`glass-btn ${settings.keep_screen_awake ? "primary" : ""}`}
+                onClick={() => onUpdateSettings({ keep_screen_awake: !settings.keep_screen_awake })}
+              >
+                Keep Awake (pantalla encendida): {settings.keep_screen_awake ? "Sí" : "No"}
+              </button>
+              <button
+                type="button"
+                className={`glass-btn ${settings.hide_explicit ? "primary" : ""}`}
+                onClick={() => onUpdateSettings({ hide_explicit: !settings.hide_explicit })}
+              >
+                Ocultar contenido explícito (E): {settings.hide_explicit ? "Sí" : "No"}
+              </button>
+              <button
+                type="button"
+                className={`glass-btn ${settings.ytm_show_comments !== false ? "primary" : ""}`}
+                onClick={() =>
+                  onUpdateSettings({
+                    ytm_show_comments: settings.ytm_show_comments === false,
+                  })
+                }
+              >
+                Comentarios de YouTube Music:{" "}
+                {settings.ytm_show_comments !== false ? "Mostrar" : "Ocultar"}
+              </button>
             </div>
           </div>
 
@@ -787,35 +538,141 @@ export const SettingsView: React.FC<Props> = ({
 
       {tab === "appearance" && (
         <>
+          {/* Mystify Layout Picker: Spotify Flat vs Liquid Glass */}
           <div className="glass-panel" style={{ marginBottom: 16 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 15, marginBottom: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15.5, marginBottom: 12 }}>
               <Palette size={17} color="var(--accent)" />
-              Paleta de colores v2.0
+              Diseño de interfaz (Layout)
             </div>
-            <div className="theme-swatch-grid" style={{ marginBottom: 14 }}>
-              {THEME_SWATCHES.map((sw) => (
-                <button
-                  key={sw.id}
-                  type="button"
-                  className={`theme-swatch-card ${settings.theme_preset === sw.id ? "active" : ""}`}
-                  onClick={() => onUpdateSettings({ theme_preset: sw.id })}
-                >
-                  <span
-                    className="theme-swatch-dot"
-                    style={{ background: `linear-gradient(135deg, ${sw.color} 0%, ${sw.bg} 100%)` }}
+            <div className="mystify-layout-picker">
+              <button
+                type="button"
+                className={`mystify-layout-card ${(settings.layout_mode || "liquid_glass") === "flat_mystify" ? "active" : ""}`}
+                onClick={() => onUpdateSettings({ layout_mode: "flat_mystify" })}
+              >
+                <div className="mystify-layout-preview flat-preview">
+                  <div className="mlp-side" />
+                  <div className="mlp-main">
+                    <div className="mlp-hero" />
+                    <div className="mlp-lines"><i /><i /><i /></div>
+                  </div>
+                  <div className="mlp-bar" />
+                </div>
+                <div className="mystify-layout-meta">
+                  <strong>Spotify (Flat Mystify)</strong>
+                  <span>Estilo clásico de escritorio. Más ligero en GPU.</span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className={`mystify-layout-card ${(settings.layout_mode || "liquid_glass") === "liquid_glass" ? "active" : ""}`}
+                onClick={() => onUpdateSettings({ layout_mode: "liquid_glass" })}
+              >
+                <div className="mystify-layout-preview glass-preview">
+                  <div className="mlp-side glass" />
+                  <div className="mlp-main glass">
+                    <div className="mlp-search" />
+                    <div className="mlp-lines"><i /><i /></div>
+                  </div>
+                  <div className="mlp-pill" />
+                </div>
+                <div className="mystify-layout-meta">
+                  <strong>Liquid Glass</strong>
+                  <span>Cristal esmerilado flotante sobre la portada o Wallpaper Engine.</span>
+                </div>
+              </button>
+            </div>
+
+            {(settings.layout_mode || "liquid_glass") === "liquid_glass" && (
+              <div className="mystify-glass-sliders">
+                <div className="mystify-slider-line">
+                  <span>Desenfoque Glass (Blur)</span>
+                  <input
+                    type="range"
+                    className="range-slider"
+                    min={0}
+                    max={32}
+                    step={1}
+                    value={settings.glass_blur ?? 18}
+                    onChange={(e) => onUpdateSettings({ glass_blur: Number(e.target.value) })}
                   />
-                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>{sw.label}</span>
-                </button>
-              ))}
-            </div>
-            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  <code>{Math.round(settings.glass_blur ?? 18)} px</code>
+                </div>
+                <div className="mystify-slider-line">
+                  <span>Opacidad Glass</span>
+                  <input
+                    type="range"
+                    className="range-slider"
+                    min={0.35}
+                    max={0.95}
+                    step={0.02}
+                    value={settings.glass_opacity ?? 0.72}
+                    onChange={(e) => onUpdateSettings({ glass_opacity: Number(e.target.value) })}
+                  />
+                  <code>{Math.round((settings.glass_opacity ?? 0.72) * 100)}%</code>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Mystify + Aeri 30-Theme Gallery with miniature UI schematics */}
+          <div className="glass-panel" style={{ marginBottom: 16 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+              <div style={{ fontWeight: 700, fontSize: 15.5 }}>
+                Galería de 30 Temas (13 Mystify + 17 Aeri)
+              </div>
               <button
                 type="button"
                 className={`glass-btn ${settings.adaptive_theme ? "primary" : ""}`}
                 onClick={() => onUpdateSettings({ adaptive_theme: !settings.adaptive_theme })}
               >
-                Acento dinámico por carátula: {settings.adaptive_theme ? "Activado" : "Desactivado"}
+                Acento dinámico por carátula: {settings.adaptive_theme ? "Sí" : "No"}
               </button>
+            </div>
+
+            <div className="mystify-theme-gallery">
+              {MYSTIFY_THEMES.map((th) => {
+                const isSelected = settings.theme_preset === th.id;
+                return (
+                  <button
+                    key={th.id}
+                    type="button"
+                    className={`mystify-theme-card ${isSelected ? "active" : ""}`}
+                    onClick={() => onUpdateSettings({ theme_preset: th.id })}
+                  >
+                    <div
+                      className="mystify-theme-mini"
+                      style={{ background: th.bg, borderColor: isSelected ? th.accent : undefined }}
+                    >
+                      <div className="mtm-side" style={{ background: th.surface }}>
+                        <i style={{ background: th.accent }} />
+                        <i style={{ background: th.card }} />
+                        <i style={{ background: th.card }} />
+                      </div>
+                      <div className="mtm-body">
+                        <div className="mtm-top" style={{ background: th.surface }}>
+                          <span className="mtm-cover" style={{ background: th.accent }} />
+                          <div className="mtm-bars">
+                            <i style={{ background: th.inkPrimary }} />
+                            <i style={{ background: th.inkMuted }} />
+                          </div>
+                        </div>
+                        <div className="mtm-dock" style={{ background: th.surface }}>
+                          <span style={{ background: th.accent }} />
+                        </div>
+                      </div>
+                    </div>
+                    <div className="mystify-theme-foot">
+                      <span>{th.name}</span>
+                      {isSelected && <CheckCircle2 size={14} color={th.accent} />}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
               <button
                 type="button"
                 className={`glass-btn ${settings.lyrics_romanization ? "primary" : ""}`}

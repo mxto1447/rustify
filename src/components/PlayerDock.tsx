@@ -24,9 +24,10 @@ import {
   VolumeX,
   Wallpaper,
 } from "lucide-react";
-import { formatMs } from "../api";
+import { api, formatMs } from "../api";
 import { audioEngine } from "../audioEngine";
 import { usePlaybackProgress } from "../playbackProgressStore";
+import { PitchKeyPopover, semitoneToCamelot } from "./PitchKeyPopover";
 import type { NowPlayingState, SoloistStatus, TrackInfo } from "../types";
 
 interface Props {
@@ -63,6 +64,11 @@ interface Props {
   onOpenNowPlaying: () => void;
   onOpenFullscreen: () => void;
   onShowToast?: (msg: string) => void;
+  shuffleMode?: string;
+  onChangeShuffleMode?: (mode: string) => void;
+  pitchSemitones?: number;
+  pitchCurrentOnly?: boolean;
+  onChangePitch?: (semitones: number, currentOnly: boolean) => void;
 }
 
 const SPEED_OPTIONS = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5];
@@ -101,6 +107,11 @@ const PlayerDockInner: React.FC<Props> = ({
   onOpenNowPlaying,
   onOpenFullscreen,
   onShowToast,
+  shuffleMode = "random",
+  onChangeShuffleMode,
+  pitchSemitones = 0,
+  pitchCurrentOnly = false,
+  onChangePitch,
 }) => {
   const displayProgressMs = usePlaybackProgress();
   const [draggingPos, setDraggingPos] = useState<number | null>(null);
@@ -108,9 +119,13 @@ const PlayerDockInner: React.FC<Props> = ({
   const [muted, setMuted] = useState(false);
   const [prevVol, setPrevVol] = useState(80);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [pitchOpen, setPitchOpen] = useState(false);
+  const [shuffleMenuOpen, setShuffleMenuOpen] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(() => audioEngine.getPlaybackRate());
   const [loopSeg, setLoopSeg] = useState(() => audioEngine.getLoopSegment());
   const toolsRef = useRef<HTMLDivElement | null>(null);
+  const pitchRef = useRef<HTMLDivElement | null>(null);
+  const shuffleRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const sync = () => {
@@ -120,6 +135,12 @@ const PlayerDockInner: React.FC<Props> = ({
     const onDocDown = (e: MouseEvent) => {
       if (toolsRef.current && !toolsRef.current.contains(e.target as Node)) {
         setToolsOpen(false);
+      }
+      if (pitchRef.current && !pitchRef.current.contains(e.target as Node)) {
+        setPitchOpen(false);
+      }
+      if (shuffleRef.current && !shuffleRef.current.contains(e.target as Node)) {
+        setShuffleMenuOpen(false);
       }
     };
     document.addEventListener("mousedown", onDocDown);
@@ -141,12 +162,21 @@ const PlayerDockInner: React.FC<Props> = ({
   const effectivePos = draggingPos ?? Math.min(displayProgressMs, duration);
   const pct = Math.min(100, Math.max(0, (effectivePos / duration) * 100));
   const supportsSpeed = nowPlaying.source === "local" || nowPlaying.source === "youtube";
-  const loopActive = loopSeg.aMs !== null && loopSeg.bMs !== null && loopSeg.bMs > loopSeg.aMs;
+  const isNativeMystify = nowPlaying.source === "spotify_api" && builtinReady;
+  const nativeAbA = nowPlaying.ab_repeat_a_ms ?? null;
+  const nativeAbB = nowPlaying.ab_repeat_b_ms ?? null;
+  const effectiveAbA = isNativeMystify ? nativeAbA : loopSeg.aMs;
+  const effectiveAbB = isNativeMystify ? nativeAbB : loopSeg.bMs;
+  const loopActive = effectiveAbA !== null && effectiveAbB !== null && effectiveAbB > effectiveAbA;
+  const effectiveBuffering = isBuffering || Boolean(nowPlaying.audio_loading);
+  const formatBadge = nowPlaying.format_label || (nowPlaying.source === "youtube" ? ytmCodecLabel : null);
+  const pitchActive = Math.abs(pitchSemitones) > 0.05;
   const hasActiveTool =
     sleepTimerMode !== "off" ||
     Math.abs(playbackRate - 1) > 0.01 ||
     loopActive ||
-    jamActive;
+    jamActive ||
+    pitchActive;
 
   const toggleMute = () => {
     if (muted) {
@@ -178,18 +208,16 @@ const PlayerDockInner: React.FC<Props> = ({
                 ? ytmCodecLabel
                   ? `Radio · ${ytmCodecLabel}`
                   : "Radio LIVE"
-                : soloistStatus?.paired
-                  ? soloistStatus.stream_quality?.includes("FLAC")
-                    ? "Soloist FLAC"
-                    : "Soloist"
+                : nowPlaying.format_label
+                  ? `Mystify · ${nowPlaying.format_label}`
                   : builtinReady
-                    ? "Rust 320k"
+                    ? "Mystify Native"
                     : nowPlaying.source === "local"
                       ? "Audio Local"
                       : "Sin salida";
 
-  const loopAPct = loopSeg.aMs !== null ? Math.min(100, (loopSeg.aMs / duration) * 100) : null;
-  const loopBPct = loopSeg.bMs !== null ? Math.min(100, (loopSeg.bMs / duration) * 100) : null;
+  const loopAPct = effectiveAbA !== null ? Math.min(100, (effectiveAbA / duration) * 100) : null;
+  const loopBPct = effectiveAbB !== null ? Math.min(100, (effectiveAbB / duration) * 100) : null;
 
   return (
     <footer className="player-bar">
@@ -238,6 +266,9 @@ const PlayerDockInner: React.FC<Props> = ({
                 ? "Elige una pista en Inicio, Buscar o Biblioteca"
                 : "YouTube Music y audio local listos"}
           </div>
+          {track && formatBadge && (
+            <div className="dock-format-meta">{formatBadge}</div>
+          )}
         </div>
 
         <div className="dock-track-actions">
@@ -281,14 +312,51 @@ const PlayerDockInner: React.FC<Props> = ({
       {/* Center: Transport & Scrubber with Hover Time Tooltip */}
       <div className="dock-center">
         <div className="transport-row">
-          <button
-            type="button"
-            className={`icon-btn ${nowPlaying.shuffle ? "active" : ""}`}
-            onClick={onToggleShuffle}
-            title="Aleatorio"
-          >
-            <Shuffle size={14} />
-          </button>
+          <div className="shuffle-wrap" ref={shuffleRef} style={{ position: "relative" }}>
+            <button
+              type="button"
+              className={`icon-btn ${nowPlaying.shuffle ? "active" : ""}`}
+              onClick={onToggleShuffle}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setShuffleMenuOpen((v) => !v);
+              }}
+              title={`Aleatorio (${shuffleMode}) — clic derecho para elegir modo`}
+            >
+              <Shuffle size={14} />
+              {nowPlaying.shuffle && shuffleMode !== "random" && (
+                <span className="shuffle-mode-dot" />
+              )}
+            </button>
+            {shuffleMenuOpen && onChangeShuffleMode && (
+              <div className="shuffle-mode-popover" onClick={(e) => e.stopPropagation()}>
+                <div className="dock-tool-label" style={{ marginBottom: 6 }}>
+                  <span>Modo Aleatorio</span>
+                </div>
+                {(
+                  [
+                    ["random", "Aleatorio", "Orden completamente al azar"],
+                    ["balanced", "Equilibrado", "Separa artistas repetidos"],
+                    ["fresh", "Fresco", "Prioriza temas menos oídos"],
+                    ["smart", "Inteligente", "Intercala recomendaciones"],
+                  ] as const
+                ).map(([id, label, desc]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`shuffle-mode-opt ${shuffleMode === id ? "active" : ""}`}
+                    onClick={() => {
+                      onChangeShuffleMode(id);
+                      setShuffleMenuOpen(false);
+                    }}
+                  >
+                    <strong>{label}</strong>
+                    <span>{desc}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button type="button" className="icon-btn" onClick={onPrev} title="Anterior">
             <SkipBack size={17} fill="currentColor" />
           </button>
@@ -297,14 +365,14 @@ const PlayerDockInner: React.FC<Props> = ({
             className="play-fab"
             onClick={onTogglePlay}
             title={
-              isBuffering
+              effectiveBuffering
                 ? "Cargando flujo de audio…"
                 : nowPlaying.is_playing
                   ? "Pausar (Espacio)"
                   : "Reproducir (Espacio)"
             }
           >
-            {isBuffering ? (
+            {effectiveBuffering ? (
               <Loader2 size={17} className="spin" />
             ) : nowPlaying.is_playing ? (
               <Pause size={17} fill="currentColor" />
@@ -372,8 +440,65 @@ const PlayerDockInner: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Right: Clean Utility Cluster + Contained Volume + Fullscreen */}
+      {/* Right: Pitch/Key, Volume, Lyrics, Queue, Devices, Tools & Fullscreen */}
       <div className="dock-right">
+        {onChangePitch && (
+          <div className="pitch-trigger-wrap" ref={pitchRef} style={{ position: "relative" }}>
+            <button
+              type="button"
+              className={`pitch-badge-btn ${pitchActive || pitchOpen ? "active" : ""}`}
+              onClick={() => setPitchOpen((v) => !v)}
+              title="Pitch & Key Shifter (piano de 12 teclas y notación Camelot)"
+            >
+              <span>
+                {pitchActive
+                  ? `${semitoneToCamelot(pitchSemitones)} ${pitchSemitones > 0 ? "+" : ""}${pitchSemitones.toFixed(0)}`
+                  : "Key"}
+              </span>
+            </button>
+            {pitchOpen && (
+              <PitchKeyPopover
+                semitones={pitchSemitones}
+                currentOnly={pitchCurrentOnly}
+                onChange={onChangePitch}
+                onClose={() => setPitchOpen(false)}
+              />
+            )}
+          </div>
+        )}
+
+        <div className="volume-box">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={toggleMute}
+            title={`Volumen: ${muted ? 0 : nowPlaying.volume_percent}%`}
+          >
+            {muted || nowPlaying.volume_percent === 0 ? (
+              <VolumeX size={15} />
+            ) : (
+              <Volume2 size={15} />
+            )}
+          </button>
+          <input
+            type="range"
+            className="range-slider"
+            min={0}
+            max={100}
+            value={muted ? 0 : nowPlaying.volume_percent}
+            title={`Volumen: ${muted ? 0 : nowPlaying.volume_percent}%`}
+            style={{
+              background: `linear-gradient(to right, var(--ink-primary) ${muted ? 0 : nowPlaying.volume_percent}%, rgba(255,255,255,0.16) ${muted ? 0 : nowPlaying.volume_percent}%)`,
+            }}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setMuted(v === 0);
+              onVolume(v);
+            }}
+          />
+          <span className="volume-pct">{muted ? 0 : nowPlaying.volume_percent}%</span>
+        </div>
+
         <button
           type="button"
           className={`icon-btn ${lyricsActive ? "active" : ""}`}
@@ -387,7 +512,7 @@ const PlayerDockInner: React.FC<Props> = ({
           type="button"
           className={`icon-btn ${queueOpen ? "active" : ""}`}
           onClick={onToggleQueue}
-          title="Cola de reproducción (Q)"
+          title="Cola de reproducción con deshacer Ctrl+Z (Q)"
         >
           <ListMusic size={15} />
         </button>
@@ -422,7 +547,7 @@ const PlayerDockInner: React.FC<Props> = ({
                     }}
                   >
                     <MonitorSpeaker size={11} style={{ marginRight: 4, verticalAlign: -1 }} />
-                    Dispositivos Spotify
+                    Salida de Audio
                   </button>
                   <button
                     type="button"
@@ -478,52 +603,68 @@ const PlayerDockInner: React.FC<Props> = ({
                 </div>
               )}
 
-              {supportsSpeed && (
+              {(supportsSpeed || isNativeMystify) && (
                 <div className="dock-tool-section">
                   <div className="dock-tool-label">
                     <span>Bucle A-B</span>
                     <span>
-                      {loopSeg.aMs !== null ? formatMs(loopSeg.aMs) : "—"} →{" "}
-                      {loopSeg.bMs !== null ? formatMs(loopSeg.bMs) : "—"}
+                      {effectiveAbA !== null ? formatMs(effectiveAbA) : "—"} →{" "}
+                      {effectiveAbB !== null ? formatMs(effectiveAbB) : "—"}
                     </span>
                   </div>
                   <div className="dock-chip-row">
                     <button
                       type="button"
-                      className={`dock-chip ${loopSeg.aMs !== null ? "active" : ""}`}
+                      className={`dock-chip ${effectiveAbA !== null ? "active" : ""}`}
                       onClick={() => {
-                        const cur = audioEngine.getProgressMs();
-                        audioEngine.setLoopSegment(cur, loopSeg.bMs);
-                        setLoopSeg({ aMs: cur, bMs: loopSeg.bMs });
-                        onShowToast?.(`Punto A marcado en ${formatMs(cur)}`);
+                        if (isNativeMystify) {
+                          void api.mystifySetAbRepeat("set_a").then(() => {
+                            onShowToast?.(`Punto A marcado en ${formatMs(effectivePos)}`);
+                          });
+                        } else {
+                          const cur = audioEngine.getProgressMs();
+                          audioEngine.setLoopSegment(cur, loopSeg.bMs);
+                          setLoopSeg({ aMs: cur, bMs: loopSeg.bMs });
+                          onShowToast?.(`Punto A marcado en ${formatMs(cur)}`);
+                        }
                       }}
                     >
                       Marcar A
                     </button>
                     <button
                       type="button"
-                      className={`dock-chip ${loopSeg.bMs !== null ? "active" : ""}`}
+                      className={`dock-chip ${effectiveAbB !== null ? "active" : ""}`}
                       onClick={() => {
-                        const cur = audioEngine.getProgressMs();
-                        const a = loopSeg.aMs ?? 0;
-                        if (cur <= a) {
-                          onShowToast?.("El punto B debe ir después de A");
-                          return;
+                        if (isNativeMystify) {
+                          void api.mystifySetAbRepeat("set_b").then(() => {
+                            onShowToast?.("Bucle A-B nativo activado");
+                          });
+                        } else {
+                          const cur = audioEngine.getProgressMs();
+                          const a = loopSeg.aMs ?? 0;
+                          if (cur <= a) {
+                            onShowToast?.("El punto B debe ir después de A");
+                            return;
+                          }
+                          audioEngine.setLoopSegment(a, cur);
+                          setLoopSeg({ aMs: a, bMs: cur });
+                          onShowToast?.(`Bucle A-B activo (${formatMs(a)}–${formatMs(cur)})`);
                         }
-                        audioEngine.setLoopSegment(a, cur);
-                        setLoopSeg({ aMs: a, bMs: cur });
-                        onShowToast?.(`Bucle A-B activo (${formatMs(a)}–${formatMs(cur)})`);
                       }}
                     >
                       Marcar B
                     </button>
-                    {(loopSeg.aMs !== null || loopSeg.bMs !== null) && (
+                    {(effectiveAbA !== null || effectiveAbB !== null) && (
                       <button
                         type="button"
                         className="dock-chip danger"
                         onClick={() => {
-                          audioEngine.clearLoopSegment();
-                          setLoopSeg({ aMs: null, bMs: null });
+                          if (isNativeMystify) {
+                            void api.mystifySetAbRepeat("clear");
+                          } else {
+                            audioEngine.clearLoopSegment();
+                            setLoopSeg({ aMs: null, bMs: null });
+                          }
                         }}
                       >
                         Limpiar
@@ -596,42 +737,11 @@ const PlayerDockInner: React.FC<Props> = ({
           )}
         </div>
 
-        <div className="volume-box">
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={toggleMute}
-            title={`Volumen: ${muted ? 0 : nowPlaying.volume_percent}%`}
-          >
-            {muted || nowPlaying.volume_percent === 0 ? (
-              <VolumeX size={15} />
-            ) : (
-              <Volume2 size={15} />
-            )}
-          </button>
-          <input
-            type="range"
-            className="range-slider"
-            min={0}
-            max={100}
-            value={muted ? 0 : nowPlaying.volume_percent}
-            title={`Volumen: ${muted ? 0 : nowPlaying.volume_percent}%`}
-            style={{
-              background: `linear-gradient(to right, var(--ink-primary) ${muted ? 0 : nowPlaying.volume_percent}%, rgba(255,255,255,0.16) ${muted ? 0 : nowPlaying.volume_percent}%)`,
-            }}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              setMuted(v === 0);
-              onVolume(v);
-            }}
-          />
-        </div>
-
         <button
           type="button"
           className="icon-btn"
           onClick={onOpenFullscreen}
-          title="Pantalla completa estilo Apple Music (F)"
+          title="Pantalla completa (F11 / F)"
         >
           <Maximize2 size={14} />
         </button>

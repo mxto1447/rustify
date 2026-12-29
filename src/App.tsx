@@ -47,12 +47,19 @@ import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { TrackContextMenu, type TrackContextMenuState } from "./components/TrackContextMenu";
 import { WallpaperView } from "./components/WallpaperView";
+import { WhatsNewView } from "./components/WhatsNewView";
 import { YouTubeMusicView } from "./components/YouTubeMusicView";
+import { findMystifyTheme } from "./themes";
+import { Search as SearchIcon } from "lucide-react";
 import type {
+  AlbumSummary,
   AppSettings,
   ConnectDevice,
   JamStateSnapshot,
   LyricsResponse,
+  MystifyEngineStatus,
+  MystifyHomeData,
+  MystifyLibraryItem,
   NavTab,
   NowPlayingState,
   PlaylistSummary,
@@ -150,6 +157,14 @@ export default function App() {
   const [builtinReady, setBuiltinReady] = useState(false);
   const [redirectUri, setRedirectUri] = useState("http://127.0.0.1:5173/callback");
   const [soloistStatus, setSoloistStatus] = useState<SoloistStatus | null>(null);
+  const [mystifyStatus, setMystifyStatus] = useState<MystifyEngineStatus | null>(null);
+  const [mystifyHome, setMystifyHome] = useState<MystifyHomeData | null>(null);
+  const [homeFacet, setHomeFacet] = useState<string>("");
+  const [libraryItems, setLibraryItems] = useState<MystifyLibraryItem[]>([]);
+  const [newReleases, setNewReleases] = useState<AlbumSummary[]>([]);
+  const [newReleasesLoading, setNewReleasesLoading] = useState(false);
+  const [navHistory, setNavHistory] = useState<NavTab[]>(["home"]);
+  const [navIndex, setNavIndex] = useState(0);
 
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
   const [recentTracks, setRecentTracks] = useState<TrackInfo[]>([]);
@@ -432,6 +447,49 @@ export default function App() {
     });
   }, []);
 
+  // Aeri Smart Listening sync: preservePitch, skipSilence, Windows Keep Awake
+  useEffect(() => {
+    audioEngine.setPreservePitch(settings.preserve_pitch_on_speed !== false);
+    audioEngine.setSkipSilence(Boolean(settings.skip_silence));
+  }, [settings.preserve_pitch_on_speed, settings.skip_silence]);
+
+  useEffect(() => {
+    void api
+      .aeriSetKeepAwake(nowPlaying.is_playing, Boolean(settings.keep_screen_awake))
+      .catch(() => {});
+  }, [nowPlaying.is_playing, settings.keep_screen_awake]);
+
+  // Aeri SponsorBlock: auto-skip non-music intros/sponsors/skits on YouTube Music tracks
+  useEffect(() => {
+    const vid = nowPlaying.track?.id;
+    const enabled = settings.sponsorblock_enabled !== false;
+    if (!enabled || nowPlaying.source !== "youtube" || !vid || vid.length !== 11) {
+      audioEngine.setSponsorBlockSegments([]);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .aeriSponsorBlockSegments(vid)
+      .then((segs) => {
+        if (cancelled) return;
+        audioEngine.setSponsorBlockSegments(segs, (seg) => {
+          const label =
+            seg.category === "music_offtopic"
+              ? "intro/outro no musical"
+              : seg.category === "sponsor"
+                ? "patrocinio"
+                : "segmento omitible";
+          showToast(`SponsorBlock: saltado ${label}`);
+        });
+      })
+      .catch(() => {
+        if (!cancelled) audioEngine.setSponsorBlockSegments([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [nowPlaying.track?.id, nowPlaying.source, settings.sponsorblock_enabled, showToast]);
+
   const openArtistPage = useCallback(
     (id: string, source: "spotify_api" | "youtube") => {
       setZenMode(false);
@@ -454,6 +512,86 @@ export default function App() {
       setSelectedAlbum({ id, source });
     },
     []
+  );
+
+  // Aeri Universal Link Resolver (YouTube, YTM, Spotify, Apple Music, TikTok)
+  const handleResolveMusicLink = useCallback(
+    async (raw: string): Promise<boolean> => {
+      const trimmed = raw.trim();
+      if (!trimmed) return false;
+      try {
+        const resolved = await api.aeriResolveLink(trimmed);
+        if (!resolved) {
+          showToast("No se reconoció el enlace musical.");
+          return false;
+        }
+        if (resolved.kind === "ytm_track") {
+          const track = await api.ytmGetTrackInfo(resolved.id);
+          await handlePlayTrackRef.current(track);
+          if (resolved.start_secs && resolved.start_secs > 0) {
+            window.setTimeout(() => {
+              audioEngine.seek(resolved.start_secs! * 1000);
+            }, 600);
+          }
+          showToast(`Reproduciendo enlace de YouTube: ${track.title}`);
+          return true;
+        }
+        if (resolved.kind === "ytm_album") {
+          openAlbumPage(resolved.id, "youtube");
+          return true;
+        }
+        if (resolved.kind === "ytm_artist") {
+          openArtistPage(resolved.id, "youtube");
+          return true;
+        }
+        if (resolved.kind === "spotify_track") {
+          const track: TrackInfo = {
+            id: resolved.id,
+            uri: `spotify:track:${resolved.id}`,
+            title: resolved.title || "Pista de Spotify",
+            artist: "Spotify",
+            album: "",
+            duration_ms: 0,
+            cover_url: null,
+            source: "spotify_api",
+            local_path: null,
+            explicit: false,
+          };
+          await handlePlayTrackRef.current(track);
+          showToast("Abriendo pista de Spotify desde enlace");
+          return true;
+        }
+        if (resolved.kind === "spotify_album") {
+          openAlbumPage(resolved.id, "spotify_api");
+          return true;
+        }
+        if (resolved.kind === "spotify_artist") {
+          openArtistPage(resolved.id, "spotify_api");
+          return true;
+        }
+        if (resolved.kind === "spotify_playlist") {
+          await api.spotifyPlayUri(`spotify:playlist:${resolved.id}`, null);
+          showToast("Reproduciendo playlist de Spotify");
+          return true;
+        }
+        if (resolved.kind === "search_query" && resolved.query) {
+          const ytmRes = await api.ytmSearch(resolved.query);
+          if (ytmRes.tracks.length > 0) {
+            await handlePlayTrackRef.current(ytmRes.tracks[0]);
+            showToast(`Reproduciendo "${ytmRes.tracks[0].title}" desde enlace externo`);
+            return true;
+          }
+          setExtSearchQuery(resolved.query);
+          setActiveTab("search");
+          return true;
+        }
+        return false;
+      } catch (e) {
+        showToast(`Error abriendo enlace: ${String(e)}`);
+        return false;
+      }
+    },
+    [openAlbumPage, openArtistPage, showToast]
   );
 
   const updateWallpaperSettings = useCallback((patch: Partial<WallpaperSettings>) => {
@@ -750,6 +888,8 @@ export default function App() {
     let unlistenWe: (() => void) | null = null;
     let unlistenSoloist: (() => void) | null = null;
     let unlistenPlayback: (() => void) | null = null;
+    let unlistenMystifyState: (() => void) | null = null;
+    let unlistenMystifyWoke: (() => void) | null = null;
     let unlistenUpdate: (() => void) | null = null;
     let unlistenTray: (() => void) | null = null;
     let unlistenJam: (() => void) | null = null;
@@ -776,11 +916,14 @@ export default function App() {
         setBuiltinReady(info.builtin_ready);
         setRedirectUri(info.oauth_redirect_uri);
         setSoloistStatus(info.soloist_status);
+        void api.mystifyStatus().then(setMystifyStatus).catch(() => {});
         audioEngine.setEq(info.settings.eq_enabled, info.settings.eq_bands);
         audioEngine.setCrossfadeSecs(info.settings.crossfade_secs ?? 0);
         audioEngine.setNormalizeVolume(Boolean(info.settings.normalize_volume));
         audioEngine.setBassBoostDb(info.settings.bass_boost_db ?? 0);
         audioEngine.setStereoPan(info.settings.stereo_pan ?? 0);
+        audioEngine.setPreservePitch(info.settings.preserve_pitch_on_speed !== false);
+        audioEngine.setSkipSilence(Boolean(info.settings.skip_silence));
       } catch {
         // ignore
       } finally {
@@ -807,6 +950,19 @@ export default function App() {
         });
         unlistenPlayback = await listen("playback-updated", () => {
           void syncNowPlaying();
+        });
+        unlistenMystifyState = await listen<NowPlayingState>("mystify-state-updated", (ev) => {
+          if (ev.payload && !localActiveTrackRef.current) {
+            setNowPlaying(ev.payload);
+            setPlaybackProgressMs(ev.payload.progress_ms || 0);
+            lastBaseProgressRef.current = ev.payload.progress_ms || 0;
+            lastSyncEpochRef.current = Date.now();
+          }
+        });
+        unlistenMystifyWoke = await listen("mystify-player-woke", () => {
+          if (!localActiveTrackRef.current) {
+            void syncNowPlaying();
+          }
         });
         unlistenUpdate = await listen<UpdateProgressEvent>("update-progress", (ev) => {
           setUpdateProgress(ev.payload);
@@ -878,17 +1034,22 @@ export default function App() {
       unlistenWe?.();
       unlistenSoloist?.();
       unlistenPlayback?.();
+      unlistenMystifyState?.();
+      unlistenMystifyWoke?.();
       unlistenUpdate?.();
       unlistenTray?.();
       unlistenJam?.();
     };
   }, [rescanWallpapers, rescanLocalMusic, syncSoloistStatus, syncNowPlaying]);
 
-  // Load playlists & home shelves whenever Spotify connects (works with Soloist, Built-in Rust, Connect, or Smart Bridge!)
+  // Load playlists, Mystify Home shelves & LibraryV3 whenever Spotify connects
   useEffect(() => {
     if (!spotifyConnected) {
       setSelectedPlaylist(null);
       setPlaylists([]);
+      setLibraryItems([]);
+      setMystifyHome(null);
+      setNewReleases([]);
       setRecentTracks([]);
       setTopTracks([]);
       setLikedTracks([]);
@@ -896,34 +1057,78 @@ export default function App() {
     }
     let active = true;
     void refreshLibraryData(() => active);
+    void api.mystifyStatus().then((st) => {
+      if (active) setMystifyStatus(st);
+    }).catch(() => {});
+    void api.mystifyGetHome(homeFacet || null).then((h) => {
+      if (active) setMystifyHome(h);
+    }).catch(() => {});
+    void api.mystifyGetLibrary().then((items) => {
+      if (active) setLibraryItems(items);
+    }).catch(() => {});
     return () => { active = false; };
-  }, [spotifyConnected, refreshLibraryData]);
+  }, [spotifyConnected, refreshLibraryData, homeFacet]);
 
-  // Only poll Soloist status while actively waiting for initial Spotify Connect pairing
+  const loadNewReleases = useCallback(async () => {
+    if (!spotifyConnected) return;
+    setNewReleasesLoading(true);
+    try {
+      const list = await api.spotifyGetNewReleases();
+      setNewReleases(list);
+    } catch {
+      // ignore
+    } finally {
+      setNewReleasesLoading(false);
+    }
+  }, [spotifyConnected]);
+
   useEffect(() => {
-    if (!bootstrapped || !isVisible) return;
-    if (!soloistStatus?.running || soloistStatus.paired) return;
-    const id = window.setInterval(() => {
-      void syncSoloistStatus();
-    }, 3500);
-    return () => window.clearInterval(id);
-  }, [bootstrapped, isVisible, soloistStatus?.running, soloistStatus?.paired, syncSoloistStatus]);
+    if (activeTab === "whatsnew" && spotifyConnected && newReleases.length === 0) {
+      void loadNewReleases();
+    }
+  }, [activeTab, spotifyConnected, newReleases.length, loadNewReleases]);
 
-  // Apply Sonora theme preset & adaptive artwork accent color
+  // Apply Mystify Theme Gallery preset, Liquid Glass blur/opacity, layout mode & dynamic artwork accent
   useEffect(() => {
     const root = document.documentElement;
-    root.setAttribute("data-theme", settings.theme_preset || "adaptive");
-    if (settings.adaptive_theme) {
+    const presetId = settings.theme_preset || "adaptive";
+    const theme = findMystifyTheme(presetId);
+    const layoutMode = settings.layout_mode || "liquid_glass";
+    const blurPx = Math.max(0, Math.min(32, settings.glass_blur ?? 18));
+    const opacity = Math.max(0.35, Math.min(0.95, settings.glass_opacity ?? 0.72));
+
+    root.setAttribute("data-theme", presetId);
+    root.setAttribute("data-layout", layoutMode);
+    root.setAttribute("data-color-scheme", theme.light ? "light" : "dark");
+
+    root.style.setProperty("--bg-void", theme.bg);
+    root.style.setProperty("--theme-surface", theme.surface);
+    root.style.setProperty("--theme-card", theme.card);
+    root.style.setProperty("--ink-primary", theme.inkPrimary);
+    root.style.setProperty("--ink-secondary", theme.inkSecondary);
+    root.style.setProperty("--ink-muted", theme.inkMuted);
+    root.style.setProperty("--glass-blur", `${blurPx}px`);
+    root.style.setProperty("--glass-opacity", String(opacity));
+
+    if (settings.adaptive_theme && nowPlaying.track) {
       const { r, g, b } = nowPlaying.accent_color;
       root.style.setProperty("--accent-r", String(r));
       root.style.setProperty("--accent-g", String(g));
       root.style.setProperty("--accent-b", String(b));
     } else {
-      root.style.removeProperty("--accent-r");
-      root.style.removeProperty("--accent-g");
-      root.style.removeProperty("--accent-b");
+      root.style.setProperty("--accent-r", String(theme.accentRgb[0]));
+      root.style.setProperty("--accent-g", String(theme.accentRgb[1]));
+      root.style.setProperty("--accent-b", String(theme.accentRgb[2]));
     }
-  }, [nowPlaying.accent_color, settings.theme_preset, settings.adaptive_theme]);
+  }, [
+    nowPlaying.accent_color,
+    nowPlaying.track,
+    settings.theme_preset,
+    settings.adaptive_theme,
+    settings.layout_mode,
+    settings.glass_blur,
+    settings.glass_opacity,
+  ]);
 
   // Always keep audioEngine state changes synchronized (works for Local & YouTube Music even without Soloist)
   useEffect(() => {
@@ -1209,7 +1414,8 @@ export default function App() {
         tr.title,
         tr.album,
         tr.duration_ms || nowPlaying.duration_ms,
-        tr.local_path ?? null
+        tr.local_path ?? null,
+        tr.uri || null
       )
       .then((res) => {
         if (!cancelled) setLyrics(res);
@@ -2315,6 +2521,23 @@ export default function App() {
 
       if (typing) return;
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        void api.mystifyUndoQueue().then((undone) => {
+          if (undone) {
+            showToast("Cambio en cola deshecho (Ctrl+Z)");
+            void refreshQueue();
+          }
+        }).catch(() => {});
+        return;
+      }
+
+      if (e.key === "F11") {
+        e.preventDefault();
+        void toggleAppleFullscreen();
+        return;
+      }
+
       if (e.key === "?") {
         e.preventDefault();
         setShortcutsOpen((s) => !s);
@@ -2633,13 +2856,63 @@ export default function App() {
     [showToast]
   );
 
-  const showOnboarding = !hasSpotifySession(soloistStatus) && !guestMode;
+  const showOnboarding = !spotifyConnected && !builtinReady && !hasSpotifySession(soloistStatus) && !guestMode;
+
+  const navigateTabWithHistory = useCallback(
+    (tab: NavTab) => {
+      onSidebarSelectTab(tab);
+      setNavHistory((prev) => {
+        const sliced = prev.slice(0, navIndex + 1);
+        if (sliced[sliced.length - 1] === tab) return sliced;
+        const next = [...sliced, tab].slice(-30);
+        setNavIndex(next.length - 1);
+        return next;
+      });
+    },
+    [onSidebarSelectTab, navIndex]
+  );
+
+  const navigateBack = useCallback(() => {
+    if (navIndex <= 0) return;
+    const target = navHistory[navIndex - 1];
+    if (target) {
+      setNavIndex(navIndex - 1);
+      onSidebarSelectTab(target);
+    }
+  }, [navHistory, navIndex, onSidebarSelectTab]);
+
+  const navigateForward = useCallback(() => {
+    if (navIndex >= navHistory.length - 1) return;
+    const target = navHistory[navIndex + 1];
+    if (target) {
+      setNavIndex(navIndex + 1);
+      onSidebarSelectTab(target);
+    }
+  }, [navHistory, navIndex, onSidebarSelectTab]);
+
+  const handleMystifyDeviceConnected = useCallback(
+    async (userName: string | null, product: string | null) => {
+      setSpotifyConnected(true);
+      setBuiltinReady(true);
+      setSpotifyUser(userName);
+      setSpotifyProduct(product);
+      setGuestMode(false);
+      const [st, legacy] = await Promise.all([
+        api.mystifyStatus().catch(() => null),
+        api.soloistStatus().catch(() => null),
+      ]);
+      if (st) setMystifyStatus(st);
+      if (legacy) setSoloistStatus(legacy);
+      showToast(`Conectado a Spotify como ${userName || "Listener"} (Motor Nativo Mystify)`);
+    },
+    [showToast]
+  );
 
   return (
     <div
       className={`app-root ${zenMode ? "zen-mode" : ""} ${
         appleFullscreen ? "apple-fullscreen" : ""
-      }`}
+      } layout-${settings.layout_mode || "liquid_glass"}`}
     >
       <BackgroundLayer
         mediaPort={mediaPort}
@@ -2655,17 +2928,10 @@ export default function App() {
         </div>
       ) : showOnboarding ? (
         <LoginView
-          soloistApiKey={settings.soloist_api_key}
-          soloistExePath={settings.soloist_exe_path}
-          spotifyClientId={settings.spotify_client_id}
-          spotifyRedirectUri={settings.spotify_redirect_uri || redirectUri}
           spotifyConnected={spotifyConnected}
           spotifyUser={spotifyUser}
-          soloistStatus={soloistStatus}
-          onUnifiedLogin={handleUnifiedLogin}
-          onLoginWithRefreshToken={handleLoginWithRefreshToken}
-          onActivateSoloist={handleActivateSoloist}
-          onOpenSpotifyDesktop={api.openSpotifyDesktop}
+          engineStatus={mystifyStatus}
+          onConnected={handleMystifyDeviceConnected}
           onContinueWithoutSpotify={enableGuestMode}
         />
       ) : windowMode === "island" ? (
@@ -2720,23 +2986,40 @@ export default function App() {
             <Sidebar
               activeTab={activeTab}
               collapsed={settings.sidebar_collapsed}
+              libraryViewMode={settings.library_view_mode || "list"}
               wallpaperCount={wallpapers.length}
               currentVersion={currentVersion}
               updateAvailable={updateInfo.update_available}
               spotifyConnected={spotifyConnected}
               spotifyUser={spotifyUser}
+              spotifyAvatar={mystifyStatus?.avatar_url ?? null}
               playlists={playlists}
+              libraryItems={libraryItems}
               ytmPlaylists={ytmPlaylists}
               selectedPlaylistId={selectedPlaylist?.id ?? null}
               selectedYtmPlaylistId={selectedYtmPlaylistId}
+              isPlaying={nowPlaying.is_playing}
               soloistStatus={soloistStatus}
               builtinReady={builtinReady}
               jamActive={jamStatus.active}
-              onSelectTab={onSidebarSelectTab}
+              onSelectTab={navigateTabWithHistory}
               onSelectPlaylist={onSidebarSelectPlaylist}
+              onOpenLiked={onOpenLikedShelf}
+              onOpenAlbum={openAlbumPage}
+              onOpenArtist={openArtistPage}
               onSelectYtmPlaylist={onSidebarSelectYtmPlaylist}
               onOpenImportModal={() => setImportModalOpen(true)}
               onToggleCollapse={onSidebarToggleCollapse}
+              onToggleLibraryViewMode={() =>
+                updateSettingsPatch({
+                  library_view_mode:
+                    (settings.library_view_mode || "list") === "grid" ? "list" : "grid",
+                })
+              }
+              onNavigateBack={navigateBack}
+              onNavigateForward={navigateForward}
+              canGoBack={navIndex > 0}
+              canGoForward={navIndex < navHistory.length - 1}
             />
 
             <main
@@ -2744,11 +3027,30 @@ export default function App() {
                 activeTab === "now" || zenMode ? "transparent-stage" : ""
               }`}
             >
+              {/* Mystify floating top pill search bar */}
+              {!zenMode && activeTab !== "search" && activeTab !== "now" && (
+                <div className="mystify-floating-search-wrap">
+                  <button
+                    type="button"
+                    className="mystify-floating-search-pill"
+                    onClick={() => navigateTabWithHistory("search")}
+                    title="Buscar en Spotify, YouTube Music o Local (Ctrl+K)"
+                  >
+                    <SearchIcon size={15} />
+                    <span>Buscar en Spotify, álbumes, artistas…</span>
+                    <kbd>Ctrl+K</kbd>
+                  </button>
+                </div>
+              )}
+
               <ErrorBoundary scope={activeTab} onReset={() => setActiveTab("home")}>
               {activeTab === "home" && (
                 <HomeView
                   spotifyConnected={spotifyConnected}
                   spotifyUser={spotifyUser}
+                  mystifyHome={mystifyHome}
+                  activeHomeFacet={homeFacet}
+                  onChangeHomeFacet={(f) => setHomeFacet(f)}
                   playlists={playlists}
                   ytmPlaylists={ytmPlaylists}
                   recentPlaylists={recentPlaylists}
@@ -2759,6 +3061,8 @@ export default function App() {
                   soloistStatus={soloistStatus}
                   builtinReady={builtinReady}
                   activeTrackId={nowPlaying.track?.id ?? null}
+                  isPlaying={nowPlaying.is_playing}
+                  formatLabel={nowPlaying.format_label}
                   onPlayTrack={onPlayTrackStable}
                   onAddToQueue={onAddToQueueStable}
                   onOpenPlaylist={onSidebarSelectPlaylist}
@@ -2769,9 +3073,22 @@ export default function App() {
                   onOpenLiked={onOpenLikedShelf}
                   onOpenSearch={onOpenSearchTab}
                   onOpenSettings={onOpenSettingsTab}
+                  onOpenWhatsNew={() => navigateTabWithHistory("whatsnew")}
                   onOpenArtist={openArtistPage}
                   onOpenAlbum={openAlbumPage}
                   onTrackContextMenu={openTrackContextMenu}
+                />
+              )}
+
+              {activeTab === "whatsnew" && (
+                <WhatsNewView
+                  releases={newReleases}
+                  loading={newReleasesLoading}
+                  onRefresh={() => void loadNewReleases()}
+                  onOpenAlbum={(id) => openAlbumPage(id, "spotify_api")}
+                  onPlayAlbum={(al) => {
+                    void api.spotifyPlayUri(al.uri, null).catch((e) => showToast(String(e)));
+                  }}
                 />
               )}
 
@@ -2791,6 +3108,8 @@ export default function App() {
                   }
                   visualizerStyle={settings.visualizer_style}
                   zenMode={zenMode}
+                  themePreset={settings.theme_preset}
+                  showYtmComments={settings.ytm_show_comments !== false}
                   spotifyConnected={spotifyConnected}
                   soloistPaired={soloistStatus?.paired ?? false}
                   builtinReady={builtinReady}
@@ -2819,6 +3138,7 @@ export default function App() {
                   spotifyConnected={spotifyConnected}
                   localTracks={localTracks}
                   externalQuery={extSearchQuery}
+                  hideExplicit={Boolean(settings.hide_explicit)}
                   onPlayTrack={onPlayTrackStable}
                   onAddToQueue={onAddToQueueStable}
                   onStartRadio={(tr) => void handleStartRadio(tr)}
@@ -2826,6 +3146,7 @@ export default function App() {
                   onOpenSettings={onOpenSettingsTab}
                   onOpenArtist={openArtistPage}
                   onOpenAlbum={openAlbumPage}
+                  onResolveLink={handleResolveMusicLink}
                 />
               )}
 
@@ -2838,6 +3159,14 @@ export default function App() {
                   playlists={ytmPlaylists}
                   selectedPlaylistId={selectedYtmPlaylistId}
                   autoRadioEnabled={settings.ytm_auto_radio}
+                  hideExplicit={Boolean(settings.hide_explicit)}
+                  spotifyConnected={spotifyConnected}
+                  spotifyPlaylists={playlists}
+                  onRefreshYtmPlaylists={async () => {
+                    const updated = await api.ytmListPlaylists();
+                    setYtmPlaylists(updated);
+                  }}
+                  onResolveLink={handleResolveMusicLink}
                   onSelectPlaylist={setSelectedYtmPlaylistId}
                   onToggleAutoRadio={() => {
                     const next = !settings.ytm_auto_radio;
@@ -3050,6 +3379,17 @@ export default function App() {
                   eqEnabled={settings.eq_enabled}
                   eqPreset={settings.eq_preset}
                   eqBands={settings.eq_bands}
+                  eqProMode={Boolean(settings.eq_pro_mode)}
+                  eqBands12={settings.eq_bands_12 ?? [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}
+                  eqAutoPreamp={settings.eq_auto_preamp !== false}
+                  eqPreampDb={settings.eq_preamp_db ?? 0}
+                  eqEffect={settings.eq_effect || "none"}
+                  pitchSemitones={settings.pitch_semitones ?? 0}
+                  pitchCurrentOnly={Boolean(settings.pitch_current_only)}
+                  audioQuality={settings.audio_quality || "auto"}
+                  normalizationMode={settings.normalization_mode || "normal"}
+                  smartCrossfade={settings.smart_crossfade !== false}
+                  audioOutputDevice={settings.audio_output_device ?? null}
                   parametricEqEnabled={Boolean(settings.parametric_eq_enabled)}
                   parametricBands={settings.parametric_bands ?? []}
                   visualizerStyle={settings.visualizer_style}
@@ -3059,6 +3399,7 @@ export default function App() {
                   bassBoostDb={settings.bass_boost_db ?? 0}
                   stereoPan={settings.stereo_pan ?? 0}
                   onChangeEq={onChangeEqStable}
+                  onChangeMystifyEq={(patch) => updateSettingsPatch(patch)}
                   onChangeParametricEq={(enabled, bands) =>
                     updateSettingsPatch({
                       parametric_eq_enabled: enabled,
@@ -3215,6 +3556,18 @@ export default function App() {
             onOpenNowPlaying={() => setActiveTab("now")}
             onOpenFullscreen={() => void toggleAppleFullscreen(true)}
             onShowToast={showToast}
+            shuffleMode={settings.shuffle_mode || "random"}
+            onChangeShuffleMode={(mode) => {
+              updateSettingsPatch({ shuffle_mode: mode });
+              void api.mystifySetShuffleMode(mode).catch(() => {});
+              showToast(`Modo aleatorio: ${mode}`);
+            }}
+            pitchSemitones={settings.pitch_semitones ?? 0}
+            pitchCurrentOnly={Boolean(settings.pitch_current_only)}
+            onChangePitch={(semi, only) => {
+              updateSettingsPatch({ pitch_semitones: semi, pitch_current_only: only });
+              void api.mystifySetPitch(semi, only).catch(() => {});
+            }}
           />
 
           <AppleMusicFullscreen
@@ -3268,12 +3621,25 @@ export default function App() {
             }
             loading={queueLoading}
             spotifyConnected={spotifyConnected}
-            editableQueue={nowPlaying.source === "youtube"}
+            editableQueue={nowPlaying.source === "youtube" || (builtinReady && nowPlaying.source === "spotify_api")}
             radioSeed={nowPlaying.source === "youtube" && ytmQueueMode === "radio" ? ytmRadioSeed : null}
             onClose={() => setQueueOpen(false)}
             onRefresh={() => void refreshQueue()}
-            onPlayTrack={(tr) => void handlePlayTrack(tr)}
+            onPlayTrack={(tr, idx) => {
+              if (builtinReady && nowPlaying.source === "spotify_api" && typeof idx === "number") {
+                void api.mystifyPlayUpcoming(idx).then(() => void refreshQueue());
+              } else {
+                void handlePlayTrack(tr);
+              }
+            }}
             onRemoveQueueIndex={(idx) => {
+              if (builtinReady && nowPlaying.source === "spotify_api") {
+                void api.mystifyRemoveUpcoming(idx).then(() => {
+                  void refreshQueue();
+                  showToast("Pista quitada de la cola (Ctrl+Z para deshacer)");
+                });
+                return;
+              }
               if (!localActiveTrack) return;
               const upcoming = ytmQueue.filter((t) => t.id !== localActiveTrack.id);
               const removed = upcoming[idx];
@@ -3283,6 +3649,10 @@ export default function App() {
               setYtmQueue(next);
             }}
             onReorderQueue={(fromIdx, toIdx) => {
+              if (builtinReady && nowPlaying.source === "spotify_api") {
+                void api.mystifyMoveUpcoming(fromIdx, toIdx).then(() => void refreshQueue());
+                return;
+              }
               if (!localActiveTrack) return;
               const upcoming = ytmQueue.filter((t) => t.id !== localActiveTrack.id);
               if (fromIdx < 0 || toIdx < 0 || fromIdx >= upcoming.length || toIdx >= upcoming.length) return;
@@ -3294,11 +3664,36 @@ export default function App() {
               setYtmQueue(next);
             }}
             onClearQueue={() => {
+              if (builtinReady && nowPlaying.source === "spotify_api") {
+                void api.mystifyClearQueue().then(() => {
+                  void refreshQueue();
+                  showToast("Cola limpiada (Ctrl+Z para deshacer)");
+                });
+                return;
+              }
               if (!localActiveTrack) return;
               const next = [localActiveTrack];
               ytmQueueRef.current = next;
               setYtmQueue(next);
               showToast("Cola siguiente vaciada");
+            }}
+            onUndoQueue={() => {
+              void api.mystifyUndoQueue().then((ok) => {
+                if (ok) {
+                  void refreshQueue();
+                  showToast("Cola restaurada");
+                }
+              });
+            }}
+            keepQueueOnSwitch={Boolean(settings.keep_queue_on_switch)}
+            onToggleKeepQueue={(keep) => {
+              updateSettingsPatch({ keep_queue_on_switch: keep });
+              void api.mystifySetKeepQueue(keep).catch(() => {});
+            }}
+            shuffleMode={settings.shuffle_mode || "random"}
+            onChangeShuffleMode={(mode) => {
+              updateSettingsPatch({ shuffle_mode: mode });
+              void api.mystifySetShuffleMode(mode).catch(() => {});
             }}
             onSaveQueueAsPlaylist={(allTracks) => setAddToPlaylistTracks(allTracks)}
             onRefreshRadio={(seed) => void handleStartRadio(seed)}

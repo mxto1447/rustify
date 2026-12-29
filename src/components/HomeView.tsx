@@ -2,20 +2,20 @@ import React, { useMemo } from "react";
 import {
   Clock,
   Cpu,
-  Flame,
+  Disc3,
   Heart,
-  ListMusic,
   ListPlus,
   Music2,
   Play,
-  Radio,
   RefreshCw,
-  Search,
   Settings,
+  Sparkles,
   Youtube,
 } from "lucide-react";
 import { formatMs } from "../api";
 import type {
+  MystifyCard,
+  MystifyHomeData,
   PlaylistSummary,
   RecentPlaylistEntry,
   SoloistStatus,
@@ -26,6 +26,9 @@ import type {
 interface Props {
   spotifyConnected: boolean;
   spotifyUser: string | null;
+  mystifyHome?: MystifyHomeData | null;
+  activeHomeFacet?: string;
+  onChangeHomeFacet?: (facet: string) => void;
   playlists: PlaylistSummary[];
   ytmPlaylists: YtmPlaylist[];
   recentPlaylists: RecentPlaylistEntry[];
@@ -36,6 +39,8 @@ interface Props {
   soloistStatus: SoloistStatus | null;
   builtinReady: boolean;
   activeTrackId: string | null;
+  isPlaying?: boolean;
+  formatLabel?: string | null;
   onPlayTrack: (track: TrackInfo, contextUri?: string, upcoming?: TrackInfo[]) => void;
   onAddToQueue: (track: TrackInfo) => void;
   onOpenPlaylist: (playlist: PlaylistSummary) => void;
@@ -46,6 +51,7 @@ interface Props {
   onOpenLiked: () => void;
   onOpenSearch: () => void;
   onOpenSettings: () => void;
+  onOpenWhatsNew?: () => void;
   onOpenArtist: (id: string, source: "spotify_api" | "youtube") => void;
   onOpenAlbum: (id: string, source: "spotify_api" | "youtube") => void;
   onTrackContextMenu?: (track: TrackInfo, e: React.MouseEvent) => void;
@@ -54,6 +60,9 @@ interface Props {
 const HomeViewInner: React.FC<Props> = ({
   spotifyConnected,
   spotifyUser,
+  mystifyHome,
+  activeHomeFacet = "",
+  onChangeHomeFacet,
   playlists,
   ytmPlaylists,
   recentPlaylists,
@@ -61,9 +70,10 @@ const HomeViewInner: React.FC<Props> = ({
   topTracks,
   likedTracks,
   localTracks,
-  soloistStatus,
   builtinReady,
   activeTrackId,
+  isPlaying = false,
+  formatLabel,
   onPlayTrack,
   onAddToQueue,
   onOpenPlaylist,
@@ -72,27 +82,23 @@ const HomeViewInner: React.FC<Props> = ({
   onPlayYtmPlaylist,
   onRefreshRecent,
   onOpenLiked,
-  onOpenSearch,
   onOpenSettings,
+  onOpenWhatsNew,
   onOpenArtist,
   onOpenAlbum,
   onTrackContextMenu,
 }) => {
   const greeting = (() => {
+    if (mystifyHome?.greeting) return mystifyHome.greeting;
     const h = new Date().getHours();
     if (h < 12) return "Buenos días";
     if (h < 19) return "Buenas tardes";
     return "Buenas noches";
   })();
 
-  const audioReady = Boolean(soloistStatus?.paired || builtinReady);
-  const engineLabel = soloistStatus?.paired
-    ? `Spotify Soloist · ${soloistStatus.stream_quality || "Lossless"}`
-    : builtinReady
-      ? "Rust Integrado · 320 kbps"
-      : soloistStatus?.running
-        ? "Soloist esperando vinculación"
-        : "Sin motor de audio local";
+  const engineLabel = builtinReady
+    ? `Mystify Native · ${formatLabel || "Rust Audio"}`
+    : "Modo Local / YT Music";
 
   const featuredTracks =
     topTracks.length > 0
@@ -101,7 +107,6 @@ const HomeViewInner: React.FC<Props> = ({
         ? recentTracks.slice(0, 8)
         : localTracks.slice(0, 8);
 
-  // Order quick-play Spotify tiles prioritizing recently played playlists
   const quickPlaylists = useMemo(() => {
     const recentOrder = new Map<string, number>();
     recentPlaylists.forEach((rp, idx) => {
@@ -118,240 +123,290 @@ const HomeViewInner: React.FC<Props> = ({
         if (rb !== undefined) return 1;
         return 0;
       })
-      .slice(0, 5);
+      .slice(0, 7);
   }, [playlists, recentPlaylists]);
 
-  const handleOpenRecentPlaylist = (entry: RecentPlaylistEntry) => {
-    if (entry.source === "youtube") {
-      onOpenYtmPlaylist(entry.id);
+  const handleOpenCard = (card: MystifyCard) => {
+    if (card.kind === "album") {
+      onOpenAlbum(card.id, "spotify_api");
       return;
     }
-    const found = playlists.find((p) => p.id === entry.id);
-    if (found) {
-      onOpenPlaylist(found);
-    } else {
-      onOpenPlaylist({
-        id: entry.id,
-        uri: entry.uri,
-        name: entry.name,
-        description: "",
-        cover_url: entry.cover_url,
-        track_count: entry.track_count,
-        owner: entry.subtitle || "Spotify",
-      });
+    if (card.kind === "artist") {
+      onOpenArtist(card.id, "spotify_api");
+      return;
     }
+    if (card.kind === "track" && card.track) {
+      onPlayTrack(card.track);
+      return;
+    }
+    onOpenPlaylist({
+      id: card.id,
+      uri: card.uri,
+      name: card.title,
+      description: card.subtitle,
+      cover_url: card.cover_url,
+      track_count: 0,
+      owner: card.subtitle || "Spotify",
+    });
   };
 
-  const handlePlayRecentPlaylist = (entry: RecentPlaylistEntry) => {
-    if (entry.source === "youtube") {
-      const ytmPl = ytmPlaylists.find((p) => p.id === entry.id);
-      if (ytmPl) {
-        onPlayYtmPlaylist(ytmPl);
-      } else {
-        onOpenYtmPlaylist(entry.id);
-      }
+  const handlePlayCard = (card: MystifyCard) => {
+    if (card.kind === "track" && card.track) {
+      onPlayTrack(card.track);
       return;
     }
-    const found = playlists.find((p) => p.id === entry.id);
-    onPlayPlaylist(
-      found ?? {
-        id: entry.id,
-        uri: entry.uri,
-        name: entry.name,
-        description: "",
-        cover_url: entry.cover_url,
-        track_count: entry.track_count,
-        owner: entry.subtitle || "Spotify",
-      }
-    );
+    if (card.kind === "album") {
+      onPlayTrack(
+        {
+          id: card.id,
+          uri: card.uri,
+          title: card.title,
+          artist: card.subtitle,
+          album: card.title,
+          duration_ms: 0,
+          cover_url: card.cover_url,
+          source: "spotify_api",
+          local_path: null,
+          explicit: false,
+          album_id: card.id,
+        },
+        card.uri
+      );
+      return;
+    }
+    onPlayPlaylist({
+      id: card.id,
+      uri: card.uri,
+      name: card.title,
+      description: card.subtitle,
+      cover_url: card.cover_url,
+      track_count: 0,
+      owner: card.subtitle || "Spotify",
+    });
   };
+
+  const chips =
+    mystifyHome && mystifyHome.chips.length > 0
+      ? [{ id: "", label: "Todo" }, ...mystifyHome.chips]
+      : [
+          { id: "", label: "Todo" },
+          { id: "music-chip", label: "Música" },
+          { id: "podcasts-chip", label: "Podcasts" },
+        ];
 
   return (
-    <div className="home-view">
-      {/* Top Greeting & Live Engine Badge */}
-      <div className="home-hero">
-        <div>
-          <h1 className="home-greeting">
-            {spotifyUser ? `${greeting}, ${spotifyUser}` : greeting}
-          </h1>
-          <p className="home-sub">
-            {spotifyConnected
-              ? "Tu biblioteca completa, playlists de YouTube Music, radio inteligente y fondos de Wallpaper Engine."
-              : "Explora tu música local, YouTube Music o conecta tu cuenta de Spotify en Ajustes."}
-          </p>
+    <div className="home-view mystify-home">
+      {/* Mystify top filter chips + engine pill */}
+      <div className="mystify-home-top">
+        <div className="mystify-filter-chips">
+          {chips.map((c) => (
+            <button
+              key={c.id || "all"}
+              type="button"
+              className={`mystify-chip mystify-home-chip ${activeHomeFacet === c.id ? "active" : ""}`}
+              onClick={() => onChangeHomeFacet?.(c.id)}
+            >
+              {c.label}
+            </button>
+          ))}
+          {spotifyConnected && onOpenWhatsNew && (
+            <button
+              type="button"
+              className="mystify-chip mystify-home-chip"
+              onClick={onOpenWhatsNew}
+            >
+              <Sparkles size={12} style={{ marginRight: 5 }} />
+              Novedades
+            </button>
+          )}
         </div>
 
         <button
           type="button"
-          className={`engine-pill ${audioReady ? "ready" : "warn"}`}
+          className={`engine-pill ${builtinReady ? "ready" : ""}`}
           onClick={onOpenSettings}
-          title="Configurar motor de audio"
+          title="Configuración de audio y temas"
         >
-          {soloistStatus?.paired ? <Radio size={13} /> : <Cpu size={13} />}
+          <Cpu size={13} />
           <span>{engineLabel}</span>
         </button>
       </div>
 
-      {/* Actionable Audio Setup Banner if Web API connected but neither Soloist nor Built-in is ready */}
-      {spotifyConnected && !audioReady && (
-        <div className="setup-callout">
-          <div className="setup-callout-text">
-            <strong>Activa la salida de audio local</strong>
-            <span>
-              {soloistStatus?.running
-                ? `Elige "${soloistStatus.device_name}" una vez en Spotify para terminar de vincular Soloist, o activa el reproductor integrado en 1 clic.`
-                : "Configura el reproductor integrado (librespot) o Spotify Soloist para escuchar directamente por tus altavoces sin abrir Spotify."}
-            </span>
-          </div>
-          <button type="button" className="glass-btn primary" onClick={onOpenSettings}>
-            <Settings size={14} />
-            Configurar audio
-          </button>
-        </div>
-      )}
+      {/* Greeting when not in compact home */}
+      <div className="mystify-home-greeting-row">
+        <h1 className="home-greeting">
+          {spotifyUser ? `${greeting}, ${spotifyUser}` : greeting}
+        </h1>
+      </div>
 
-      {/* Quick-Play Compact 2x3 Tiles */}
-      {spotifyConnected && (
-        <section className="home-section">
-          <div className="quick-tiles-grid">
-            <div className="quick-tile" onClick={onOpenLiked} role="button" tabIndex={0}>
-              <div className="quick-tile-art liked-gradient">
-                <Heart size={20} fill="#ffffff" color="#ffffff" />
+      {/* Mystify 2-column translucent glass quick-access grid */}
+      {(spotifyConnected || quickPlaylists.length > 0 || ytmPlaylists.length > 0) && (
+        <section className="mystify-quick-grid">
+          {spotifyConnected && (
+            <div className="mystify-quick-tile" onClick={onOpenLiked}>
+              <div className="mystify-quick-art liked-grad">
+                <Heart size={20} fill="currentColor" />
               </div>
-              <div className="quick-tile-name">Canciones que te gustan</div>
-              {likedTracks.length > 0 && (
-                <button
-                  type="button"
-                  className="quick-tile-play"
-                  title="Reproducir Favoritos"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onPlayTrack(likedTracks[0], undefined, likedTracks.slice(1));
-                  }}
-                >
-                  <Play size={15} fill="currentColor" style={{ marginLeft: 1 }} />
-                </button>
-              )}
-            </div>
-
-            {quickPlaylists.map((pl) => (
-              <div
-                key={pl.id}
-                className="quick-tile"
-                onClick={() => onOpenPlaylist(pl)}
-                role="button"
-                tabIndex={0}
+              <div className="mystify-quick-meta">
+                <div className="mystify-quick-title">Tus me gusta</div>
+                <div className="mystify-quick-sub">
+                  {likedTracks.length > 0 ? `${likedTracks.length} canciones` : "Favoritos"}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="mystify-quick-play"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (likedTracks[0]) onPlayTrack(likedTracks[0], "spotify:collection:tracks", likedTracks);
+                  else onOpenLiked();
+                }}
+                title="Reproducir Tus me gusta"
               >
-                <div className="quick-tile-art">
+                <Play size={15} fill="currentColor" />
+              </button>
+            </div>
+          )}
+
+          {quickPlaylists.map((pl) => (
+            <div
+              key={pl.id}
+              className="mystify-quick-tile"
+              onClick={() => onOpenPlaylist(pl)}
+            >
+              <div className="mystify-quick-art">
+                {pl.cover_url ? (
+                  <img src={pl.cover_url} alt={pl.name} loading="lazy" />
+                ) : (
+                  <Music2 size={18} />
+                )}
+              </div>
+              <div className="mystify-quick-meta">
+                <div className="mystify-quick-title" title={pl.name}>{pl.name}</div>
+                <div className="mystify-quick-sub">{pl.owner || "Playlist"}</div>
+              </div>
+              <button
+                type="button"
+                className="mystify-quick-play"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPlayPlaylist(pl);
+                }}
+                title={`Reproducir ${pl.name}`}
+              >
+                <Play size={15} fill="currentColor" />
+              </button>
+            </div>
+          ))}
+
+          {quickPlaylists.length < 4 &&
+            ytmPlaylists.slice(0, 4).map((pl) => (
+              <div
+                key={`ytm-${pl.id}`}
+                className="mystify-quick-tile"
+                onClick={() => onOpenYtmPlaylist(pl.id)}
+              >
+                <div className="mystify-quick-art">
                   {pl.cover_url ? (
-                    <img src={pl.cover_url} loading="lazy" decoding="async" alt={pl.name} />
+                    <img src={pl.cover_url} alt={pl.name} loading="lazy" />
                   ) : (
-                    <Music2 size={18} color="var(--ink-muted)" />
+                    <Youtube size={18} color="#ff4e45" />
                   )}
                 </div>
-                <div className="quick-tile-name">{pl.name}</div>
+                <div className="mystify-quick-meta">
+                  <div className="mystify-quick-title">{pl.name}</div>
+                  <div className="mystify-quick-sub">YT Music · {pl.tracks.length} pistas</div>
+                </div>
                 <button
                   type="button"
-                  className="quick-tile-play"
-                  title={`Reproducir ${pl.name}`}
+                  className="mystify-quick-play"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onPlayPlaylist(pl);
+                    onPlayYtmPlaylist(pl);
                   }}
                 >
-                  <Play size={15} fill="currentColor" style={{ marginLeft: 1 }} />
+                  <Play size={15} fill="currentColor" />
                 </button>
               </div>
             ))}
-          </div>
         </section>
       )}
 
-      {/* Recently Played Playlists (Spotify + YouTube Music, live-updated) */}
-      {recentPlaylists.length > 0 && (
-        <section className="home-section">
-          <div className="section-head">
-            <div className="section-title-wrap">
-              <ListMusic size={16} color="var(--accent)" />
-              <h2 className="section-heading">Playlists escuchadas recientemente</h2>
-            </div>
-            <button type="button" className="section-link" onClick={onRefreshRecent}>
-              <RefreshCw size={12} />
-              Actualizar
-            </button>
-          </div>
-
-          <div className="album-shelf">
-            {recentPlaylists.slice(0, 8).map((rp) => (
-              <div
-                key={`${rp.source}-${rp.id}`}
-                className="album-card recent-pl-card"
-                role="button"
-                tabIndex={0}
-                onClick={() => handleOpenRecentPlaylist(rp)}
-              >
-                <div className="album-card-art">
-                  {rp.cover_url ? (
-                    <img src={rp.cover_url} loading="lazy" decoding="async" alt={rp.name} />
-                  ) : (
-                    <ListMusic size={28} color="var(--ink-muted)" />
+      {/* Native Spotify Home shelves from Pathfinder GraphQL */}
+      {mystifyHome &&
+        mystifyHome.sections.map((section, idx) => {
+          if (!section.cards || section.cards.length === 0) return null;
+          return (
+            <section key={section.uri || `${section.title}-${idx}`} className="mystify-shelf-section">
+              <div className="mystify-shelf-header">
+                <div>
+                  <h2 className="mystify-shelf-title">{section.title || "Recomendado para ti"}</h2>
+                  {section.subtitle && (
+                    <p className="mystify-shelf-sub">{section.subtitle}</p>
                   )}
-                  <span className={`source-chip ${rp.source === "youtube" ? "ytm" : "sp"}`}>
-                    {rp.source === "youtube" ? <Youtube size={10} /> : null}
-                    {rp.source === "youtube" ? "YTM" : "Spotify"}
-                  </span>
-                  <button
-                    type="button"
-                    className="album-card-play"
-                    title={`Reproducir ${rp.name}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handlePlayRecentPlaylist(rp);
-                    }}
-                  >
-                    <Play size={16} fill="currentColor" style={{ marginLeft: 1 }} />
-                  </button>
-                </div>
-                <div className="track-name">{rp.name}</div>
-                <div className="track-sub">
-                  {rp.track_count > 0 ? `${rp.track_count} canciones` : rp.subtitle || "Playlist"}
                 </div>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+              <div className="mystify-shelf-row">
+                {section.cards.slice(0, 12).map((card) => (
+                  <div
+                    key={card.uri || card.id}
+                    className="mystify-media-card"
+                    onClick={() => handleOpenCard(card)}
+                  >
+                    <div className={`mystify-media-art ${card.round ? "round" : ""}`}>
+                      {card.cover_url ? (
+                        <img src={card.cover_url} alt={card.title} loading="lazy" />
+                      ) : (
+                        <div className="mystify-media-art-fallback">
+                          <Disc3 size={28} />
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        className="mystify-card-play-fab"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePlayCard(card);
+                        }}
+                        title={`Reproducir ${card.title}`}
+                      >
+                        <Play size={16} fill="currentColor" />
+                      </button>
+                    </div>
+                    <div className="mystify-media-title" title={card.title}>
+                      {card.title}
+                    </div>
+                    <div className="mystify-media-sub" title={card.subtitle}>
+                      {card.subtitle}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          );
+        })}
 
-      {/* Featured / Top Tracks Shelf */}
-      {featuredTracks.length > 0 ? (
-        <section className="home-section">
-          <div className="section-head">
-            <div className="section-title-wrap">
-              <Flame size={16} color="#E05A36" />
-              <h2 className="section-heading">
-                {topTracks.length > 0
-                  ? "Tus más escuchadas"
-                  : spotifyConnected
-                    ? "Para escuchar ahora"
-                    : "Tu música local"}
-              </h2>
-            </div>
-            <button type="button" className="section-link" onClick={onOpenSearch}>
-              <Search size={13} />
-              Buscar más
+      {/* Featured / Recently Played Tracks */}
+      {featuredTracks.length > 0 && (
+        <section className="mystify-shelf-section">
+          <div className="mystify-shelf-header">
+            <h2 className="mystify-shelf-title">
+              <Clock size={16} style={{ marginRight: 7, verticalAlign: -2 }} />
+              {recentTracks.length > 0 ? "Escuchado recientemente" : "Tu música"}
+            </h2>
+            <button type="button" className="glass-btn" onClick={onRefreshRecent}>
+              <RefreshCw size={12} />
+              <span>Actualizar</span>
             </button>
           </div>
-
           <div className="track-list">
             {featuredTracks.map((tr, idx) => {
-              const isCurrent = activeTrackId === tr.id;
+              const active = activeTrackId === tr.id;
               return (
                 <div
                   key={`${tr.id}-${idx}`}
-                  className={`track-row ${isCurrent ? "playing" : ""}`}
-                  onDoubleClick={() =>
-                    onPlayTrack(tr, undefined, featuredTracks.slice(idx + 1))
-                  }
+                  className={`track-row ${active ? "active" : ""}`}
+                  onClick={() => onPlayTrack(tr, undefined, featuredTracks)}
                   onContextMenu={(e) => {
                     if (onTrackContextMenu) {
                       e.preventDefault();
@@ -359,155 +414,60 @@ const HomeViewInner: React.FC<Props> = ({
                     }
                   }}
                 >
-                  <div className="track-idx">{idx + 1}</div>
                   <div className="track-art">
                     {tr.cover_url ? (
-                      <img src={tr.cover_url} loading="lazy" decoding="async" alt={tr.title} />
+                      <img src={tr.cover_url} alt="" loading="lazy" />
                     ) : (
-                      <Music2 size={16} color="var(--ink-muted)" />
+                      <Music2 size={15} color="var(--ink-muted)" />
                     )}
                   </div>
                   <div className="track-main">
-                    <div className="track-name">{tr.title}</div>
+                    <div className="track-name" style={{ color: active ? "var(--accent)" : undefined }}>
+                      {tr.title}
+                    </div>
                     <div className="track-sub">
-                      {tr.artist_id && (tr.source === "spotify_api" || tr.source === "youtube") ? (
-                        <button
-                          type="button"
-                          className="inline-entity-link"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenArtist(
-                              tr.artist_id!,
-                              tr.source === "youtube" ? "youtube" : "spotify_api"
-                            );
-                          }}
-                        >
-                          {tr.artist}
-                        </button>
-                      ) : (
-                        tr.artist
-                      )}
-                      {tr.album && (
-                        <>
-                          {" · "}
-                          {tr.album_id && (tr.source === "spotify_api" || tr.source === "youtube") ? (
-                            <button
-                              type="button"
-                              className="inline-entity-link"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenAlbum(
-                                  tr.album_id!,
-                                  tr.source === "youtube" ? "youtube" : "spotify_api"
-                                );
-                              }}
-                            >
-                              {tr.album}
-                            </button>
-                          ) : (
-                            tr.album
-                          )}
-                        </>
-                      )}
+                      {tr.artist}
+                      {tr.album ? ` · ${tr.album}` : ""}
                     </div>
                   </div>
-                  <div className="track-dur">
-                    {tr.duration_ms > 0 ? formatMs(tr.duration_ms) : "Local"}
-                  </div>
-                  <div className="track-actions">
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="Reproducir"
-                      onClick={() =>
-                        onPlayTrack(tr, undefined, featuredTracks.slice(idx + 1))
-                      }
-                    >
-                      <Play size={14} fill="currentColor" />
-                    </button>
-                    {tr.source === "spotify_api" && (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="Añadir a la cola"
-                        onClick={() => onAddToQueue(tr)}
-                      >
-                        <ListPlus size={15} />
-                      </button>
-                    )}
-                  </div>
+                  {active && isPlaying ? (
+                    <span className="mystify-eq-bars"><i /><i /><i /></span>
+                  ) : (
+                    <div className="track-dur">{formatMs(tr.duration_ms)}</div>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAddToQueue(tr);
+                    }}
+                    title="Añadir a la cola"
+                  >
+                    <ListPlus size={14} />
+                  </button>
                 </div>
               );
             })}
           </div>
         </section>
-      ) : (
-        <div className="empty-state-card">
-          <Music2 size={32} color="var(--ink-muted)" />
-          <h3>Tu biblioteca está lista</h3>
-          <p>
-            {spotifyConnected
-              ? "Usa el buscador (Ctrl K) o abre una playlist de la barra lateral para empezar a reproducir."
-              : "Conecta tu cuenta de Spotify o añade una carpeta de música local en Biblioteca."}
-          </p>
-          <div style={{ display: "flex", gap: 10 }}>
-            <button type="button" className="glass-btn primary" onClick={onOpenSearch}>
-              <Search size={14} />
-              Ir a Buscar
-            </button>
-            {!spotifyConnected && (
-              <button type="button" className="glass-btn" onClick={onOpenSettings}>
-                <Settings size={14} />
-                Conectar Spotify
-              </button>
-            )}
-          </div>
-        </div>
       )}
 
-      {/* Recently Played Tracks Shelf (always visible when recentTracks exist) */}
-      {recentTracks.length > 0 && (
-        <section className="home-section">
-          <div className="section-head">
-            <div className="section-title-wrap">
-              <Clock size={16} color="var(--ink-secondary)" />
-              <h2 className="section-heading">Escuchado recientemente</h2>
+      {/* Connect Spotify CTA when in guest mode */}
+      {!spotifyConnected && (
+        <section className="glass-panel" style={{ padding: 24, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 4 }}>
+              Conecta Spotify en 1 clic (sin Soloist ni claves)
             </div>
-            <button type="button" className="section-link" onClick={onRefreshRecent}>
-              <RefreshCw size={12} />
-              Sincronizar
-            </button>
+            <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
+              Reproduce tu biblioteca, playlists, FLAC Lossless / 320 kbps y letras palabra a palabra directamente en Rust.
+            </div>
           </div>
-
-          <div className="album-shelf">
-            {recentTracks.slice(0, 8).map((tr, idx) => (
-              <button
-                key={`rec-${tr.id}-${idx}`}
-                type="button"
-                className="album-card"
-                onClick={() =>
-                  onPlayTrack(
-                    tr,
-                    undefined,
-                    tr.source === "youtube" ? undefined : recentTracks.slice(idx + 1)
-                  )
-                }
-              >
-                <div className="album-card-art">
-                  {tr.cover_url ? (
-                    <img src={tr.cover_url} loading="lazy" decoding="async" alt={tr.title} />
-                  ) : (
-                    <Music2 size={28} color="var(--ink-muted)" />
-                  )}
-                  <span className="album-card-play">
-                    <Play size={16} fill="currentColor" style={{ marginLeft: 1 }} />
-                  </span>
-                </div>
-                <div className="track-name">{tr.title}</div>
-                <div className="track-sub">{tr.artist}</div>
-              </button>
-            ))}
-          </div>
+          <button type="button" className="glass-btn primary" onClick={onOpenSettings}>
+            <Settings size={14} />
+            <span>Conectar cuenta</span>
+          </button>
         </section>
       )}
     </div>

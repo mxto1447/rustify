@@ -68,6 +68,8 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
                 end_ms: None,
                 words: line_words,
                 romanized: None,
+                background_text: None,
+                is_background: false,
             });
         }
     }
@@ -216,6 +218,8 @@ pub fn parse_netease_yrc(yrc: &str) -> Vec<LyricLine> {
             },
             words,
             romanized: None,
+            background_text: None,
+            is_background: false,
         });
     }
 

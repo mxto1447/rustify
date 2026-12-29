@@ -252,6 +252,7 @@ mod win_smtc {
             device_name: Some(friendly_app.clone()),
             accent_color: accent,
             smtc_app_name: Some(friendly_app),
+            ..Default::default()
         })
     }
 

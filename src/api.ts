@@ -4,14 +4,20 @@ import type {
   AlbumSummary,
   AppSettings,
   ArtistPage,
+  AudioOutputDevice,
   BootstrapInfo,
   ConnectDevice,
+  DeviceLoginPollResult,
+  DeviceLoginStart,
   EqProfile,
   HistoryEntry,
   JamPermissions,
   JamStateSnapshot,
   LyricsResponse,
   M3uEntry,
+  MystifyEngineStatus,
+  MystifyHomeData,
+  MystifyLibraryItem,
   NowPlayingState,
   PlaylistSummary,
   PluginManifest,
@@ -19,15 +25,20 @@ import type {
   RadioStation,
   RecentPlaylistEntry,
   RemoteJoinResponse,
+  ResolvedMusicLink,
   ScrobbleStatus,
   SearchResults,
   SoloistStatus,
+  SponsorBlockSegment,
   TrackInfo,
   UnifiedLoginResult,
   UpdateStatusInfo,
   WallpaperEngineStatus,
   WallpaperItem,
+  YtmComment,
+  YtmDownloadEntry,
   YtmHomeSection,
+  YtmMoodGroup,
   YtmPlaylist,
   YtmSearchResults,
 } from "./types";
@@ -220,6 +231,81 @@ export const api = {
         last_error: null,
       },
     })),
+  // ==================== MYSTIFY NATIVE ENGINE API ====================
+  mystifyStatus: () =>
+    safeInvoke<MystifyEngineStatus>("mystify_status", undefined, () => ({
+      connected: previewConnected,
+      user_name: previewConnected ? "Listener" : null,
+      username: previewConnected ? "listener" : null,
+      product: previewConnected ? "premium" : null,
+      avatar_url: null,
+      audio_quality: "auto",
+      format_label: "320 kbps",
+      audio_backend: "WASAPI",
+      dbrts_available: false,
+    })),
+  mystifyTryAutoLogin: () =>
+    safeInvoke<MystifyEngineStatus>("mystify_try_auto_login"),
+  mystifyStartDeviceLogin: () =>
+    safeInvoke<DeviceLoginStart>("mystify_start_device_login"),
+  mystifyPollDeviceLogin: (deviceCode: string) =>
+    safeInvoke<DeviceLoginPollResult>("mystify_poll_device_login", { deviceCode }),
+  mystifyLogout: () => safeInvoke<void>("mystify_logout"),
+  mystifyGetHome: (facet?: string | null) =>
+    safeInvoke<MystifyHomeData>("mystify_get_home", { facet: facet ?? null }, () => ({
+      greeting: "Buenas tardes",
+      chips: [
+        { id: "", label: "Todo" },
+        { id: "music-chip", label: "Música" },
+        { id: "podcasts-chip", label: "Podcasts" },
+      ],
+      sections: [],
+    })),
+  mystifyGetLibrary: () =>
+    safeInvoke<MystifyLibraryItem[]>("mystify_get_library", undefined, () => []),
+  mystifyPlayNext: (track: TrackInfo) =>
+    safeInvoke<void>("mystify_play_next", { track }),
+  mystifyPlayOnce: (track: TrackInfo) =>
+    safeInvoke<void>("mystify_play_once", { track }),
+  mystifyPlayUpcoming: (index: number) =>
+    safeInvoke<void>("mystify_play_upcoming", { index }),
+  mystifyMoveUpcoming: (from: number, to: number) =>
+    safeInvoke<void>("mystify_move_upcoming", { from, to }),
+  mystifyRemoveUpcoming: (index: number) =>
+    safeInvoke<void>("mystify_remove_upcoming", { index }),
+  mystifyClearQueue: () => safeInvoke<void>("mystify_clear_queue"),
+  mystifyUndoQueue: () => safeInvoke<boolean>("mystify_undo_queue", undefined, () => false),
+  mystifySetAudioQuality: (quality: string) =>
+    safeInvoke<void>("mystify_set_audio_quality", { quality }),
+  mystifySetNormalization: (mode: string) =>
+    safeInvoke<void>("mystify_set_normalization", { mode }),
+  mystifySetShuffleMode: (mode: string) =>
+    safeInvoke<void>("mystify_set_shuffle_mode", { mode }),
+  mystifySetKeepQueue: (keep: boolean) =>
+    safeInvoke<void>("mystify_set_keep_queue", { keep }),
+  mystifyConfigureEq: (params: {
+    enabled: boolean;
+    gains12: number[];
+    autoPreamp: boolean;
+    preampDb: number;
+    effect: string;
+    pitchSemitones: number;
+    pitchCurrentOnly: boolean;
+  }) => safeInvoke<number>("mystify_configure_eq", params, () => 0),
+  mystifySetPitch: (semitones: number, currentOnly: boolean) =>
+    safeInvoke<void>("mystify_set_pitch", { semitones, currentOnly }),
+  mystifyReadSpectrum: (bars?: number) =>
+    safeInvoke<number[]>("mystify_read_spectrum", { bars: bars ?? 28 }, () =>
+      new Array(bars ?? 28).fill(0)
+    ),
+  mystifyListAudioOutputs: () =>
+    safeInvoke<AudioOutputDevice[]>("mystify_list_audio_outputs", undefined, () => []),
+  mystifySetAudioOutput: (deviceId: string | null) =>
+    safeInvoke<void>("mystify_set_audio_output", { deviceId }),
+  mystifySetAbRepeat: (action: "set_a" | "set_b" | "clear") =>
+    safeInvoke<void>("mystify_set_ab_repeat", { action }),
+  mystifyStopPlayback: () => safeInvoke<void>("mystify_stop_playback"),
+
   saveSettings: (settings: AppSettings) =>
     safeInvoke<void>("save_app_settings", { settings }),
   setUiVisibility: (visible: boolean) =>
@@ -495,7 +581,8 @@ export const api = {
     track: string,
     album?: string | null,
     durationMs?: number | null,
-    localPath?: string | null
+    localPath?: string | null,
+    trackUri?: string | null
   ) =>
     safeInvoke<LyricsResponse>(
       "get_lyrics",
@@ -505,6 +592,7 @@ export const api = {
         album: album ?? null,
         durationMs: durationMs ?? null,
         localPath: localPath ?? null,
+        trackUri: trackUri ?? null,
       },
       () => ({
         track_name: track,
@@ -740,6 +828,36 @@ export const api = {
     safeInvoke<string>("plugins_get_active_css", undefined, () => ""),
   pluginsGetObsDir: () =>
     safeInvoke<string>("plugins_get_obs_dir", undefined, () => "%APPDATA%/Rustify/obs"),
+  // ==================== AERI SMART LISTENING & YTM FEATURES ====================
+  aeriSponsorBlockSegments: (videoId: string) =>
+    safeInvoke<SponsorBlockSegment[]>("aeri_sponsorblock_segments", { videoId }, () => []),
+  aeriResolveLink: (text: string) =>
+    safeInvoke<ResolvedMusicLink | null>("aeri_resolve_link", { text }, () => null),
+  aeriSetKeepAwake: (playing: boolean, keepScreenOn: boolean) =>
+    safeInvoke<void>("aeri_set_keep_awake", { playing, keepScreenOn }),
+  ytmGetMoods: () =>
+    safeInvoke<YtmMoodGroup[]>("ytm_get_moods", undefined, () => []),
+  ytmGetMoodSections: (params: string) =>
+    safeInvoke<YtmHomeSection[]>("ytm_get_mood_sections", { params }, () => []),
+  ytmGetCharts: (country?: string | null) =>
+    safeInvoke<YtmHomeSection[]>("ytm_get_charts", { country: country ?? null }, () => []),
+  ytmSearchSuggestions: (input: string) =>
+    safeInvoke<string[]>("ytm_search_suggestions", { input }, () => []),
+  ytmGetComments: (videoId: string) =>
+    safeInvoke<YtmComment[]>("ytm_get_comments", { videoId }, () => []),
+  ytmGetTrackInfo: (videoId: string) =>
+    safeInvoke<TrackInfo>("ytm_get_track_info", { videoId }),
+  ytmDownloadTrack: (track: TrackInfo) =>
+    safeInvoke<YtmDownloadEntry>("ytm_download_track", { track }),
+  ytmListDownloads: () =>
+    safeInvoke<YtmDownloadEntry[]>("ytm_list_downloads", undefined, () => []),
+  ytmDeleteDownload: (videoId: string) =>
+    safeInvoke<void>("ytm_delete_download", { videoId }),
+  aeriTransferSpotifyPlaylistToYtm: (playlistId: string, targetName: string) =>
+    safeInvoke<[YtmPlaylist, number, number]>("aeri_transfer_spotify_playlist_to_ytm", {
+      playlistId,
+      targetName,
+    }),
 };
 
 export function subsonicStreamUrl(port: number, songId: string, token = mediaServerToken): string {

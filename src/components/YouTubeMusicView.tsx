@@ -1,24 +1,32 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  ArrowRightLeft,
+  Check,
+  Compass,
   Disc3,
   Download,
   Edit3,
   FolderInput,
   FolderPlus,
+  HardDriveDownload,
   Heart,
+  Link2,
   ListMusic,
   ListPlus,
+  Loader2,
   Music2,
   Play,
   Plus,
   Radio,
   Search,
   Shuffle,
+  Sparkles,
   Trash2,
+  TrendingUp,
   User,
   Youtube,
 } from "lucide-react";
@@ -26,8 +34,12 @@ import { api, formatMs, isTauriRuntime } from "../api";
 import type {
   AlbumSummary,
   ArtistSummary,
+  PlaylistSummary,
   TrackInfo,
+  YtmDownloadEntry,
   YtmHomeSection,
+  YtmMoodGroup,
+  YtmMoodItem,
   YtmPlaylist,
 } from "../types";
 
@@ -39,6 +51,11 @@ interface Props {
   playlists: YtmPlaylist[];
   selectedPlaylistId: string | null;
   autoRadioEnabled: boolean;
+  hideExplicit?: boolean;
+  spotifyConnected?: boolean;
+  spotifyPlaylists?: PlaylistSummary[];
+  onRefreshYtmPlaylists?: () => Promise<void>;
+  onResolveLink?: (raw: string) => Promise<boolean>;
   onSelectPlaylist: (id: string | null) => void;
   onToggleAutoRadio: () => void;
   onToggleFavorite: (track: TrackInfo) => void;
@@ -107,6 +124,11 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
   playlists,
   selectedPlaylistId,
   autoRadioEnabled,
+  hideExplicit = false,
+  spotifyConnected = false,
+  spotifyPlaylists = [],
+  onRefreshYtmPlaylists,
+  onResolveLink,
   onSelectPlaylist,
   onToggleAutoRadio,
   onToggleFavorite,
@@ -127,9 +149,9 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
   onShowToast,
 }) => {
   const [query, setQuery] = useState(externalQuery || "");
-  const [ytmTab, setYtmTab] = useState<"explore" | "playlists" | "favorites">(
-    selectedPlaylistId ? "playlists" : "explore"
-  );
+  const [ytmTab, setYtmTab] = useState<
+    "explore" | "charts" | "moods" | "playlists" | "favorites" | "downloads"
+  >(selectedPlaylistId ? "playlists" : "explore");
   const [searchFilter, setSearchFilter] = useState<"all" | "tracks" | "artists" | "albums">("all");
   const [searching, setSearching] = useState(false);
   const [loadingHome, setLoadingHome] = useState(true);
@@ -138,6 +160,29 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
   const [tracks, setTracks] = useState<TrackInfo[]>([]);
   const [artists, setArtists] = useState<ArtistSummary[]>([]);
   const [albums, setAlbums] = useState<AlbumSummary[]>([]);
+
+  // Aeri Search Suggestions & Universal Link
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [resolvingLink, setResolvingLink] = useState(false);
+
+  // Aeri Charts & Moods
+  const [chartsCountry, setChartsCountry] = useState<string>("ZZ");
+  const [chartsSections, setChartsSections] = useState<YtmHomeSection[]>([]);
+  const [loadingCharts, setLoadingCharts] = useState(false);
+  const [moodGroups, setMoodGroups] = useState<YtmMoodGroup[]>([]);
+  const [loadingMoods, setLoadingMoods] = useState(false);
+  const [selectedMood, setSelectedMood] = useState<YtmMoodItem | null>(null);
+  const [moodSections, setMoodSections] = useState<YtmHomeSection[]>([]);
+  const [loadingMoodDetail, setLoadingMoodDetail] = useState(false);
+
+  // Aeri Offline Downloads
+  const [downloads, setDownloads] = useState<YtmDownloadEntry[]>([]);
+  const [downloadingIds, setDownloadingIds] = useState<Set<string>>(() => new Set());
+
+  // Aeri Spotify -> YTM Playlist Transfer
+  const [transferSourceId, setTransferSourceId] = useState<string>("liked");
+  const [transferring, setTransferring] = useState(false);
 
   const [creatingPl, setCreatingPl] = useState(false);
   const [newPlName, setNewPlName] = useState("");
@@ -150,6 +195,156 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
   const searchSeqRef = useRef(0);
 
   const selectedPlaylist = playlists.find((p) => p.id === selectedPlaylistId) ?? null;
+
+  const downloadedIds = useMemo(
+    () => new Set(downloads.map((d) => d.video_id)),
+    [downloads]
+  );
+
+  const looksLikeUrl = useMemo(
+    () =>
+      /https?:\/\/|youtu\.be\/|youtube\.com\/|open\.spotify\.com\/|music\.apple\.com\/|tiktok\.com\/music\//i.test(
+        query.trim()
+      ),
+    [query]
+  );
+
+  const refreshDownloads = useCallback(() => {
+    void api
+      .ytmListDownloads()
+      .then(setDownloads)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshDownloads();
+  }, [refreshDownloads]);
+
+  const handleDownloadTrack = useCallback(
+    async (tr: TrackInfo) => {
+      if (downloadedIds.has(tr.id) || downloadingIds.has(tr.id)) return;
+      setDownloadingIds((prev) => new Set(prev).add(tr.id));
+      onShowToast?.(`Descargando "${tr.title}" para modo offline…`);
+      try {
+        await api.ytmDownloadTrack(tr);
+        refreshDownloads();
+        onShowToast?.(`Guardada offline: ${tr.title}`);
+      } catch (e) {
+        onShowToast?.(`Error al descargar: ${String(e)}`);
+      } finally {
+        setDownloadingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(tr.id);
+          return next;
+        });
+      }
+    },
+    [downloadedIds, downloadingIds, onShowToast, refreshDownloads]
+  );
+
+  const handleDeleteDownload = useCallback(
+    async (videoId: string, title: string) => {
+      try {
+        await api.ytmDeleteDownload(videoId);
+        refreshDownloads();
+        onShowToast?.(`Descarga eliminada: ${title}`);
+      } catch (e) {
+        onShowToast?.(String(e));
+      }
+    },
+    [onShowToast, refreshDownloads]
+  );
+
+  const handleTransferSpotify = useCallback(async () => {
+    if (transferring) return;
+    const chosen =
+      transferSourceId === "liked"
+        ? "Canciones que me gustan (Spotify)"
+        : spotifyPlaylists.find((p) => p.id === transferSourceId)?.name || "Importada de Spotify";
+    setTransferring(true);
+    onShowToast?.(`Transfiriendo "${chosen}" a YouTube Music…`);
+    try {
+      const [created, matched, total] = await api.aeriTransferSpotifyPlaylistToYtm(
+        transferSourceId,
+        chosen
+      );
+      if (onRefreshYtmPlaylists) await onRefreshYtmPlaylists();
+      onSelectPlaylist(created.id);
+      onShowToast?.(`Playlist "${created.name}" creada (${matched}/${total} pistas encontradas)`);
+    } catch (e) {
+      onShowToast?.(`Error al transferir: ${String(e)}`);
+    } finally {
+      setTransferring(false);
+    }
+  }, [transferring, transferSourceId, spotifyPlaylists, onRefreshYtmPlaylists, onSelectPlaylist, onShowToast]);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2 || looksLikeUrl) {
+      setSuggestions([]);
+      return;
+    }
+    const t = window.setTimeout(() => {
+      void api
+        .ytmSearchSuggestions(q)
+        .then(setSuggestions)
+        .catch(() => setSuggestions([]));
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [query, looksLikeUrl]);
+
+  useEffect(() => {
+    if (ytmTab !== "charts") return;
+    let cancelled = false;
+    setLoadingCharts(true);
+    api
+      .ytmGetCharts(chartsCountry)
+      .then((res) => {
+        if (!cancelled) setChartsSections(res);
+      })
+      .catch(() => {
+        if (!cancelled) setChartsSections([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCharts(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ytmTab, chartsCountry]);
+
+  useEffect(() => {
+    if (ytmTab !== "moods" || moodGroups.length > 0) return;
+    let cancelled = false;
+    setLoadingMoods(true);
+    api
+      .ytmGetMoods()
+      .then((res) => {
+        if (!cancelled) setMoodGroups(res);
+      })
+      .catch(() => {
+        if (!cancelled) setMoodGroups([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMoods(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ytmTab, moodGroups.length]);
+
+  const handleOpenMood = useCallback(async (mood: YtmMoodItem) => {
+    setSelectedMood(mood);
+    setLoadingMoodDetail(true);
+    try {
+      const secs = await api.ytmGetMoodSections(mood.params);
+      setMoodSections(secs);
+    } catch {
+      setMoodSections([]);
+    } finally {
+      setLoadingMoodDetail(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (selectedPlaylistId) {
@@ -259,57 +454,87 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
     setEditingPl(false);
   };
 
+  const visibleTracks = useMemo(
+    () => (hideExplicit ? tracks.filter((t) => !t.explicit) : tracks),
+    [tracks, hideExplicit]
+  );
+
   const renderTrackActions = (
     tr: TrackInfo,
     onPlayClick: () => void
-  ) => (
-    <div className="track-actions">
-      <button
-        type="button"
-        className={`icon-btn ${favoriteIds.has(tr.id) ? "active" : ""}`}
-        title={
-          favoriteIds.has(tr.id)
-            ? "Quitar de Favoritos"
-            : "Guardar en Favoritos de YouTube Music"
-        }
-        onClick={() => onToggleFavorite(tr)}
-      >
-        <Heart size={14} fill={favoriteIds.has(tr.id) ? "currentColor" : "none"} />
-      </button>
-      <button
-        type="button"
-        className="icon-btn"
-        title="Añadir a una playlist de YouTube Music"
-        onClick={() => onAddToPlaylist(tr)}
-      >
-        <FolderPlus size={14} />
-      </button>
-      <button
-        type="button"
-        className="icon-btn"
-        title="Iniciar Radio (recomendaciones similares)"
-        onClick={() => onStartRadio(tr)}
-      >
-        <Radio size={14} />
-      </button>
-      <button
-        type="button"
-        className="icon-btn"
-        title="Añadir a la cola"
-        onClick={() => onAddToQueue(tr)}
-      >
-        <ListPlus size={15} />
-      </button>
-      <button
-        type="button"
-        className="icon-btn"
-        title="Reproducir"
-        onClick={onPlayClick}
-      >
-        <Play size={14} fill="currentColor" />
-      </button>
-    </div>
-  );
+  ) => {
+    const isDownloaded = downloadedIds.has(tr.id);
+    const isDownloading = downloadingIds.has(tr.id);
+    return (
+      <div className="track-actions">
+        <button
+          type="button"
+          className={`icon-btn ${isDownloaded ? "active" : ""}`}
+          title={
+            isDownloaded
+              ? "Guardada offline en Rustify Downloads"
+              : isDownloading
+                ? "Descargando…"
+                : "Descargar para reproducción offline"
+          }
+          disabled={isDownloading}
+          onClick={() => void handleDownloadTrack(tr)}
+        >
+          {isDownloading ? (
+            <Loader2 size={14} className="spin" />
+          ) : isDownloaded ? (
+            <Check size={14} />
+          ) : (
+            <Download size={14} />
+          )}
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${favoriteIds.has(tr.id) ? "active" : ""}`}
+          title={
+            favoriteIds.has(tr.id)
+              ? "Quitar de Favoritos"
+              : "Guardar en Favoritos de YouTube Music"
+          }
+          onClick={() => onToggleFavorite(tr)}
+        >
+          <Heart size={14} fill={favoriteIds.has(tr.id) ? "currentColor" : "none"} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          title="Añadir a una playlist de YouTube Music"
+          onClick={() => onAddToPlaylist(tr)}
+        >
+          <FolderPlus size={14} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          title="Iniciar Radio (recomendaciones similares)"
+          onClick={() => onStartRadio(tr)}
+        >
+          <Radio size={14} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          title="Añadir a la cola"
+          onClick={() => onAddToQueue(tr)}
+        >
+          <ListPlus size={15} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          title="Reproducir"
+          onClick={onPlayClick}
+        >
+          <Play size={14} fill="currentColor" />
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div>
@@ -317,11 +542,11 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
         <div>
           <div className="view-eyebrow" style={{ color: "#ff4e45" }}>
             <Youtube size={12} style={{ marginRight: 5, verticalAlign: -2 }} />
-            Sonora Multi-Provider
+            Aeri visionOS / HLS Engine · Sin cuenta
           </div>
           <h2 className="view-title">YouTube Music</h2>
           <p className="view-subtitle">
-            Crea tus propias playlists, escucha radios automáticas basadas en lo que eliges y explora lanzamientos.
+            Motor de audio visionOS + fallback HLS anti-cortes, descargas offline, Charts, Moods, SponsorBlock y transferencia desde Spotify.
           </p>
         </div>
 
@@ -336,14 +561,59 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
         </button>
       </div>
 
-      <div className="search-bar">
-        <Search size={18} color="var(--ink-secondary)" />
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Buscar en YouTube Music (canciones, artistas, álbumes)..."
-        />
+      <div style={{ position: "relative" }}>
+        <div className="search-bar">
+          <Search size={18} color="var(--ink-secondary)" />
+          <input
+            type="text"
+            value={query}
+            onFocus={() => setShowSuggestions(true)}
+            onBlur={() => window.setTimeout(() => setShowSuggestions(false), 160)}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && looksLikeUrl && onResolveLink) {
+                e.preventDefault();
+                setResolvingLink(true);
+                void onResolveLink(query.trim()).finally(() => setResolvingLink(false));
+              }
+            }}
+            placeholder="Buscar en YouTube Music o pegar enlace de YouTube / Spotify / Apple Music..."
+          />
+          {looksLikeUrl && onResolveLink && (
+            <button
+              type="button"
+              className="glass-btn primary"
+              style={{ padding: "5px 12px", fontSize: 12 }}
+              disabled={resolvingLink}
+              onClick={() => {
+                setResolvingLink(true);
+                void onResolveLink(query.trim()).finally(() => setResolvingLink(false));
+              }}
+            >
+              <Link2 size={13} />
+              {resolvingLink ? "Abriendo…" : "Abrir enlace"}
+            </button>
+          )}
+        </div>
+        {showSuggestions && suggestions.length > 0 && !looksLikeUrl && (
+          <div className="aeri-suggestions-dropdown">
+            {suggestions.map((s) => (
+              <button
+                key={s}
+                type="button"
+                className="aeri-suggestion-item"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setQuery(s);
+                  setShowSuggestions(false);
+                }}
+              >
+                <Search size={13} color="var(--ink-muted)" />
+                <span>{s}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {showingSearch && (
@@ -378,7 +648,31 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
               setYtmTab("explore");
             }}
           >
+            <Compass size={12} style={{ marginRight: 6, verticalAlign: -1 }} />
             Explorar
+          </button>
+          <button
+            type="button"
+            className={`pill-tab ${ytmTab === "charts" ? "active" : ""}`}
+            onClick={() => {
+              onSelectPlaylist(null);
+              setYtmTab("charts");
+            }}
+          >
+            <TrendingUp size={12} style={{ marginRight: 6, verticalAlign: -1 }} />
+            Charts
+          </button>
+          <button
+            type="button"
+            className={`pill-tab ${ytmTab === "moods" ? "active" : ""}`}
+            onClick={() => {
+              onSelectPlaylist(null);
+              setSelectedMood(null);
+              setYtmTab("moods");
+            }}
+          >
+            <Sparkles size={12} style={{ marginRight: 6, verticalAlign: -1 }} />
+            Estados de ánimo
           </button>
           <button
             type="button"
@@ -399,6 +693,18 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
             <Heart size={12} style={{ marginRight: 6, verticalAlign: -1 }} />
             Favoritos ({favorites.length})
           </button>
+          <button
+            type="button"
+            className={`pill-tab ${ytmTab === "downloads" ? "active" : ""}`}
+            onClick={() => {
+              onSelectPlaylist(null);
+              setYtmTab("downloads");
+              refreshDownloads();
+            }}
+          >
+            <HardDriveDownload size={12} style={{ marginRight: 6, verticalAlign: -1 }} />
+            Offline ({downloads.length})
+          </button>
           {onOpenImportModal && (
             <button
               type="button"
@@ -407,7 +713,7 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
               title="Importar .M3U o convertir playlist de Spotify a YouTube Music"
             >
               <FolderInput size={12} style={{ marginRight: 6, verticalAlign: -1 }} />
-              Importar / Convertir
+              Importar / M3U
             </button>
           )}
         </div>
@@ -453,7 +759,7 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
             </section>
           )}
 
-          {(searchFilter === "all" || searchFilter === "tracks") && tracks.length > 0 && (
+          {(searchFilter === "all" || searchFilter === "tracks") && visibleTracks.length > 0 && (
             <section className="home-section" style={{ marginBottom: 24 }}>
               <div className="section-head" style={{ marginBottom: 10 }}>
                 <h3 style={{ fontSize: 15, fontWeight: 600 }}>Canciones</h3>
@@ -465,11 +771,11 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
                 )}
               </div>
               <div className="track-list">
-                {tracks.map((tr, idx) => (
+                {visibleTracks.map((tr, idx) => (
                   <div
                     key={tr.id}
                     className={`track-row ${activeTrackId === tr.id ? "playing" : ""}`}
-                    onDoubleClick={() => playDiscoveryTrack(tr, tracks, idx)}
+                    onDoubleClick={() => playDiscoveryTrack(tr, visibleTracks, idx)}
                     onContextMenu={(e) => {
                       if (onTrackContextMenu) {
                         e.preventDefault();
@@ -868,6 +1174,48 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
               </form>
             )}
 
+            {spotifyConnected && (
+              <div className="aeri-transfer-box">
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 13.5, display: "flex", alignItems: "center", gap: 6 }}>
+                    <ArrowRightLeft size={14} color="var(--accent)" />
+                    Transferir playlist desde Spotify → YouTube Music (Aeri Transfer)
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--ink-secondary)", marginTop: 2 }}>
+                    Empareja automáticamente tus canciones de Spotify con el catálogo de YouTube Music.
+                  </div>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <select
+                    className="text-input"
+                    style={{ width: "auto", minWidth: 210 }}
+                    value={transferSourceId}
+                    onChange={(e) => setTransferSourceId(e.target.value)}
+                  >
+                    <option value="liked">Canciones que me gustan (Spotify)</option>
+                    {spotifyPlaylists.map((sp) => (
+                      <option key={sp.id} value={sp.id}>
+                        {sp.name} ({sp.track_count})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="glass-btn primary"
+                    disabled={transferring}
+                    onClick={() => void handleTransferSpotify()}
+                  >
+                    {transferring ? (
+                      <Loader2 size={14} className="spin" />
+                    ) : (
+                      <ArrowRightLeft size={14} />
+                    )}
+                    {transferring ? "Transfiriendo…" : "Transferir"}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {playlists.length === 0 ? (
               <div className="glass-panel" style={{ padding: 36, textAlign: "center" }}>
                 <ListMusic size={30} color="var(--ink-muted)" style={{ marginBottom: 10 }} />
@@ -922,6 +1270,279 @@ const YouTubeMusicViewInner: React.FC<Props> = ({
             )}
           </div>
         )
+      ) : ytmTab === "charts" ? (
+        <div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 16 }}>
+            <h3 style={{ fontSize: 16, fontWeight: 700 }}>Top Charts de YouTube Music</h3>
+            <div className="pill-tabs">
+              {(
+                [
+                  ["ZZ", "Global"],
+                  ["ES", "España"],
+                  ["MX", "México"],
+                  ["AR", "Argentina"],
+                  ["CO", "Colombia"],
+                  ["US", "EE. UU."],
+                  ["JP", "Japón"],
+                ] as const
+              ).map(([code, label]) => (
+                <button
+                  key={code}
+                  type="button"
+                  className={`pill-tab ${chartsCountry === code ? "active" : ""}`}
+                  onClick={() => setChartsCountry(code)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {loadingCharts ? (
+            <div style={{ color: "var(--ink-secondary)", fontSize: 13.5, padding: 12 }}>
+              Cargando Charts…
+            </div>
+          ) : chartsSections.length === 0 ? (
+            <div className="glass-panel" style={{ padding: 24, textAlign: "center", color: "var(--ink-secondary)" }}>
+              No se encontraron listas de éxitos para esta región.
+            </div>
+          ) : (
+            chartsSections.map((sec, idx) => (
+              <section key={`chart-${sec.title}-${idx}`} className="home-section" style={{ marginBottom: 26 }}>
+                <h3 style={{ fontSize: 15.5, fontWeight: 700, marginBottom: 12 }}>{sec.title}</h3>
+                {sec.tracks.length > 0 && (
+                  <div className="track-list" style={{ marginBottom: 14 }}>
+                    {(hideExplicit ? sec.tracks.filter((t) => !t.explicit) : sec.tracks)
+                      .slice(0, 15)
+                      .map((tr, tIdx) => (
+                        <div
+                          key={tr.id}
+                          className={`track-row ${activeTrackId === tr.id ? "playing" : ""}`}
+                          onDoubleClick={() => playDiscoveryTrack(tr, sec.tracks, tIdx)}
+                        >
+                          <div className="track-idx">{activeTrackId === tr.id ? <EqBarsMini /> : tIdx + 1}</div>
+                          <div className="track-art">
+                            {tr.cover_url ? (
+                              <img src={tr.cover_url} loading="lazy" alt={tr.title} />
+                            ) : (
+                              <Music2 size={16} color="var(--ink-muted)" />
+                            )}
+                          </div>
+                          <div className="track-main">
+                            <div className="track-name">{tr.title}</div>
+                            <div className="track-sub">{tr.artist}</div>
+                          </div>
+                          <div className="track-dur">{tr.duration_ms > 0 ? formatMs(tr.duration_ms) : "YTM"}</div>
+                          {renderTrackActions(tr, () => playDiscoveryTrack(tr, sec.tracks, tIdx))}
+                        </div>
+                      ))}
+                  </div>
+                )}
+                {sec.albums.length > 0 && (
+                  <div className="playlist-grid">
+                    {sec.albums.map((al) => (
+                      <button
+                        key={al.id}
+                        type="button"
+                        className="playlist-card"
+                        onClick={() => onOpenAlbum(al.id, "youtube")}
+                      >
+                        <div className="playlist-cover">
+                          {al.cover_url ? (
+                            <img src={al.cover_url} loading="lazy" alt={al.name} />
+                          ) : (
+                            <Disc3 size={28} color="var(--ink-muted)" />
+                          )}
+                        </div>
+                        <div className="track-name">{al.name}</div>
+                        <div className="track-sub">{al.artist}</div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+            ))
+          )}
+        </div>
+      ) : ytmTab === "moods" ? (
+        selectedMood ? (
+          <div>
+            <button
+              type="button"
+              className="glass-btn"
+              onClick={() => setSelectedMood(null)}
+              style={{ marginBottom: 14 }}
+            >
+              <ArrowLeft size={14} />
+              Todos los estados de ánimo y géneros
+            </button>
+            <h3 style={{ fontSize: 20, fontWeight: 800, marginBottom: 16 }}>{selectedMood.title}</h3>
+            {loadingMoodDetail ? (
+              <div style={{ color: "var(--ink-secondary)", fontSize: 13.5 }}>Cargando categoría…</div>
+            ) : (
+              moodSections.map((sec, idx) => (
+                <section key={`mood-${sec.title}-${idx}`} className="home-section" style={{ marginBottom: 24 }}>
+                  <h4 style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>{sec.title}</h4>
+                  {sec.tracks.length > 0 && (
+                    <div className="track-list" style={{ marginBottom: 14 }}>
+                      {sec.tracks.slice(0, 12).map((tr, tIdx) => (
+                        <div
+                          key={tr.id}
+                          className={`track-row ${activeTrackId === tr.id ? "playing" : ""}`}
+                          onDoubleClick={() => playDiscoveryTrack(tr, sec.tracks, tIdx)}
+                        >
+                          <div className="track-idx">{activeTrackId === tr.id ? <EqBarsMini /> : tIdx + 1}</div>
+                          <div className="track-art">
+                            {tr.cover_url ? <img src={tr.cover_url} loading="lazy" alt={tr.title} /> : <Music2 size={16} color="var(--ink-muted)" />}
+                          </div>
+                          <div className="track-main">
+                            <div className="track-name">{tr.title}</div>
+                            <div className="track-sub">{tr.artist}</div>
+                          </div>
+                          <div className="track-dur">{tr.duration_ms > 0 ? formatMs(tr.duration_ms) : "YTM"}</div>
+                          {renderTrackActions(tr, () => playDiscoveryTrack(tr, sec.tracks, tIdx))}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {sec.albums.length > 0 && (
+                    <div className="playlist-grid">
+                      {sec.albums.map((al) => (
+                        <button key={al.id} type="button" className="playlist-card" onClick={() => onOpenAlbum(al.id, "youtube")}>
+                          <div className="playlist-cover">
+                            {al.cover_url ? <img src={al.cover_url} loading="lazy" alt={al.name} /> : <Disc3 size={28} color="var(--ink-muted)" />}
+                          </div>
+                          <div className="track-name">{al.name}</div>
+                          <div className="track-sub">{al.artist}</div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              ))
+            )}
+          </div>
+        ) : loadingMoods ? (
+          <div style={{ color: "var(--ink-secondary)", fontSize: 13.5, padding: 12 }}>
+            Cargando estados de ánimo y géneros…
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+            {moodGroups.map((group) => (
+              <section key={group.title}>
+                <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 12 }}>{group.title}</h3>
+                <div className="aeri-moods-grid">
+                  {group.moods.map((m) => (
+                    <button
+                      key={`${group.title}-${m.params}`}
+                      type="button"
+                      className="aeri-mood-pill"
+                      style={{ ["--mood-stripe" as string]: m.color || "var(--accent)" }}
+                      onClick={() => void handleOpenMood(m)}
+                    >
+                      <span>{m.title}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )
+      ) : ytmTab === "downloads" ? (
+        <div>
+          <div className="section-head" style={{ marginBottom: 14 }}>
+            <div>
+              <h3 style={{ fontSize: 16, fontWeight: 700 }}>Descargas Offline (Aeri Offline Cache)</h3>
+              <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginTop: 2 }}>
+                Guardadas en <code>Música/Rustify Downloads</code> — se reproducen en 0 ms incluso sin Internet.
+              </div>
+            </div>
+            {downloads.length > 0 && (
+              <button
+                type="button"
+                className="glass-btn primary"
+                onClick={() =>
+                  onPlayTrack(
+                    downloads[0].track,
+                    undefined,
+                    downloads.slice(1).map((d) => d.track)
+                  )
+                }
+              >
+                <Play size={14} fill="currentColor" />
+                Reproducir todo ({downloads.length})
+              </button>
+            )}
+          </div>
+          {downloads.length === 0 ? (
+            <div className="glass-panel" style={{ padding: 32, textAlign: "center" }}>
+              <HardDriveDownload size={28} color="var(--ink-muted)" style={{ marginBottom: 8 }} />
+              <div style={{ color: "var(--ink-secondary)", fontSize: 13.5 }}>
+                Aún no tienes canciones descargadas. Pulsa el icono de descarga en cualquier pista de YouTube Music para guardarla offline.
+              </div>
+            </div>
+          ) : (
+            <div className="track-list">
+              {downloads.map((d, dIdx) => (
+                <div
+                  key={d.video_id}
+                  className={`track-row ${activeTrackId === d.video_id ? "playing" : ""}`}
+                  onDoubleClick={() =>
+                    onPlayTrack(
+                      d.track,
+                      undefined,
+                      downloads.slice(dIdx + 1).map((x) => x.track)
+                    )
+                  }
+                >
+                  <div className="track-idx">{activeTrackId === d.video_id ? <EqBarsMini /> : dIdx + 1}</div>
+                  <div className="track-art">
+                    {d.track.cover_url ? (
+                      <img src={d.track.cover_url} loading="lazy" alt={d.track.title} />
+                    ) : (
+                      <Music2 size={16} color="var(--ink-muted)" />
+                    )}
+                  </div>
+                  <div className="track-main">
+                    <div className="track-name" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span>{d.track.title}</span>
+                      <span className="aeri-badge-offline">
+                        {d.codec_label} · {(d.size_bytes / (1024 * 1024)).toFixed(1)} MB
+                      </span>
+                    </div>
+                    <div className="track-sub">{d.track.artist}</div>
+                  </div>
+                  <div className="track-dur">
+                    {d.track.duration_ms > 0 ? formatMs(d.track.duration_ms) : "Offline"}
+                  </div>
+                  <div className="track-actions">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Reproducir offline"
+                      onClick={() =>
+                        onPlayTrack(
+                          d.track,
+                          undefined,
+                          downloads.slice(dIdx + 1).map((x) => x.track)
+                        )
+                      }
+                    >
+                      <Play size={14} fill="currentColor" />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Eliminar descarga del disco"
+                      onClick={() => void handleDeleteDownload(d.video_id, d.track.title)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       ) : ytmTab === "favorites" ? (
         favorites.length === 0 ? (
           <div className="glass-panel" style={{ padding: 32, textAlign: "center" }}>

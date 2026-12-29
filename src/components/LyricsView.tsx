@@ -201,50 +201,76 @@ export const LyricsView: React.FC<Props> = ({
       )}
 
       {!loading && lyrics?.synced && lyrics.lines.length > 0 && (
-        <div className="lyrics-container" style={{ fontSize: `${fontScale}em` }}>
-          {lyrics.lines.map((line, i) => {
-            const isCurrent = i === activeIdx;
-            const isPast = i < activeIdx;
-            return (
-              <div
-                key={`${line.time_ms}-${i}`}
-                ref={isCurrent ? activeRef : undefined}
-                className={`lyric-line ${isCurrent ? "current" : isPast ? "past" : ""}`}
-                onClick={() => onSeek(Math.max(0, line.time_ms - offsetMs))}
-                title="Clic para saltar a esta línea"
-              >
-                <div>
-                  {lyrics.word_synced && line.words && line.words.length > 0 ? (
-                    line.words.map((w, wi) => (
-                      <span
-                        key={`${w.start_ms}-${wi}`}
-                        className={`lyric-word ${
-                          isCurrent && syncedMs + 120 >= w.start_ms ? "sung" : ""
-                        }`}
-                      >
-                        {w.text}
-                      </span>
-                    ))
-                  ) : (
-                    line.text || "♪"
-                  )}
-                </div>
-                {romanizationEnabled && line.romanized && (
-                  <div className="lyric-romanized">{line.romanized}</div>
-                )}
-                {translatedLines &&
-                  translatedLines[i] &&
-                  translatedLines[i].toLowerCase() !== (line.text || "").toLowerCase() && (
-                    <div
-                      className="lyric-romanized"
-                      style={{ color: "var(--accent)", opacity: isCurrent ? 0.92 : 0.62 }}
-                    >
-                      {translatedLines[i]}
+        <div className="mystify-lyrics-canvas">
+          <div className="lyrics-container" style={{ fontSize: `${fontScale}em` }}>
+            {lyrics.lines.map((line, i) => {
+              const isCurrent = i === activeIdx;
+              const isPast = i < activeIdx;
+              const nextLine = lyrics.lines[i + 1];
+              const gapAfterMs =
+                nextLine && nextLine.time_ms > (line.end_ms ?? line.time_ms) + 5500
+                  ? nextLine.time_ms - (line.end_ms ?? line.time_ms)
+                  : 0;
+              const inInstrumentalGap =
+                isCurrent &&
+                gapAfterMs > 0 &&
+                syncedMs > (line.end_ms ?? line.time_ms + 3200);
+
+              return (
+                <React.Fragment key={`${line.time_ms}-${i}`}>
+                  <div
+                    ref={isCurrent ? activeRef : undefined}
+                    className={`lyric-line ${isCurrent ? "current" : isPast ? "past" : ""} ${line.is_background ? "backing-vocal" : ""}`}
+                    onClick={() => onSeek(Math.max(0, line.time_ms - offsetMs))}
+                    title="Clic para saltar a esta línea"
+                  >
+                    <div className="lyric-lead-text">
+                      {lyrics.word_synced && line.words && line.words.length > 0 ? (
+                        line.words.map((w, wi) => {
+                          const sung = isPast || (isCurrent && syncedMs + 80 >= w.start_ms);
+                          const activeWord =
+                            isCurrent && syncedMs + 80 >= w.start_ms && syncedMs <= w.end_ms + 120;
+                          return (
+                            <span
+                              key={`${w.start_ms}-${wi}`}
+                              className={`lyric-word ${sung ? "sung" : ""} ${activeWord ? "active-word" : ""}`}
+                            >
+                              {w.text}
+                            </span>
+                          );
+                        })
+                      ) : (
+                        line.text || "♪"
+                      )}
+                    </div>
+                    {line.background_text && (
+                      <div className="lyric-backing-text">({line.background_text})</div>
+                    )}
+                    {romanizationEnabled && line.romanized && (
+                      <div className="lyric-romanized">{line.romanized}</div>
+                    )}
+                    {translatedLines &&
+                      translatedLines[i] &&
+                      translatedLines[i].toLowerCase() !== (line.text || "").toLowerCase() && (
+                        <div
+                          className="lyric-romanized"
+                          style={{ color: "var(--accent)", opacity: isCurrent ? 0.94 : 0.65 }}
+                        >
+                          {translatedLines[i]}
+                        </div>
+                      )}
+                  </div>
+                  {gapAfterMs > 0 && (
+                    <div className={`mystify-instrumental-dots ${inInstrumentalGap ? "active" : ""}`}>
+                      <span />
+                      <span />
+                      <span />
                     </div>
                   )}
-              </div>
-            );
-          })}
+                </React.Fragment>
+              );
+            })}
+          </div>
         </div>
       )}
 

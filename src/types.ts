@@ -118,6 +118,32 @@ export interface AppSettings {
   ui_language?: string;
   parametric_eq_enabled?: boolean;
   parametric_bands?: ParametricBand[];
+  // Mystify Native Engine & UI settings
+  layout_mode?: "liquid_glass" | "flat_mystify" | string;
+  glass_blur?: number;
+  glass_opacity?: number;
+  audio_quality?: "auto" | "lossless" | "very_high" | "high" | "normal" | "low" | string;
+  normalization_mode?: "normal" | "loud" | "quiet" | "off" | string;
+  smart_crossfade?: boolean;
+  shuffle_mode?: "random" | "balanced" | "fresh" | "smart" | string;
+  keep_queue_on_switch?: boolean;
+  eq_pro_mode?: boolean;
+  eq_bands_12?: number[];
+  eq_auto_preamp?: boolean;
+  eq_preamp_db?: number;
+  eq_effect?: string;
+  pitch_semitones?: number;
+  pitch_current_only?: boolean;
+  audio_output_device?: string | null;
+  sidebar_pinned?: boolean;
+  library_view_mode?: "list" | "grid" | string;
+  // Aeri Smart Listening & YTM settings
+  sponsorblock_enabled?: boolean;
+  hide_explicit?: boolean;
+  keep_screen_awake?: boolean;
+  preserve_pitch_on_speed?: boolean;
+  skip_silence?: boolean;
+  ytm_show_comments?: boolean;
 }
 
 export interface ParametricBand {
@@ -187,6 +213,14 @@ export interface NowPlayingState {
   device_name: string | null;
   accent_color: RgbColor;
   smtc_app_name: string | null;
+  format_label?: string | null;
+  sample_rate?: number;
+  audio_loading?: boolean;
+  can_undo?: boolean;
+  shuffle_mode?: string | null;
+  ab_repeat_a_ms?: number | null;
+  ab_repeat_b_ms?: number | null;
+  engine_error?: string | null;
 }
 
 export interface PlaylistSummary {
@@ -216,6 +250,9 @@ export interface ConnectDevice {
 export interface QueueState {
   currently_playing: TrackInfo | null;
   queue: TrackInfo[];
+  can_undo?: boolean;
+  context_label?: string;
+  queued_count?: number;
 }
 
 export interface LyricWord {
@@ -230,6 +267,8 @@ export interface LyricLine {
   end_ms?: number | null;
   words?: LyricWord[];
   romanized?: string | null;
+  background_text?: string | null;
+  is_background?: boolean;
 }
 
 export interface LyricsResponse {
@@ -433,12 +472,139 @@ export interface RemoteJoinResponse {
   state: JamStateSnapshot;
 }
 
+export interface DeviceLoginStart {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  verification_uri_complete: string;
+  expires_in: number;
+  interval: number;
+}
+
+export interface DeviceLoginPollResult {
+  status: "pending" | "slow_down" | "approved" | "expired" | "denied" | string;
+  user_name: string | null;
+  product: string | null;
+  avatar_url: string | null;
+}
+
+export interface MystifyHomeChip {
+  id: string;
+  label: string;
+}
+
+export interface MystifyCard {
+  uri: string;
+  id: string;
+  kind: "album" | "playlist" | "artist" | "track" | "other" | string;
+  title: string;
+  subtitle: string;
+  cover_url: string | null;
+  round: boolean;
+  track: TrackInfo | null;
+}
+
+export interface MystifyHomeSection {
+  uri: string;
+  title: string;
+  subtitle: string;
+  cards: MystifyCard[];
+}
+
+export interface MystifyHomeData {
+  greeting: string;
+  chips: MystifyHomeChip[];
+  sections: MystifyHomeSection[];
+}
+
+export interface MystifyLibraryItem {
+  uri: string;
+  id: string;
+  kind: "liked_songs" | "playlist" | "album" | "artist" | "show" | "audiobook" | "folder" | "other" | string;
+  name: string;
+  subtitle: string;
+  cover_url: string | null;
+  pinned: boolean;
+  count: number | null;
+}
+
+export interface AudioOutputDevice {
+  id: string;
+  name: string;
+}
+
+export interface MystifyEngineStatus {
+  connected: boolean;
+  user_name: string | null;
+  username: string | null;
+  product: string | null;
+  avatar_url: string | null;
+  audio_quality: string;
+  format_label: string | null;
+  audio_backend: string;
+  dbrts_available: boolean;
+}
+
+export interface SponsorBlockSegment {
+  start_secs: number;
+  end_secs: number;
+  category: string;
+  video_duration: number;
+}
+
+export interface ResolvedMusicLink {
+  kind:
+    | "ytm_track"
+    | "ytm_album"
+    | "ytm_artist"
+    | "spotify_track"
+    | "spotify_album"
+    | "spotify_artist"
+    | "spotify_playlist"
+    | "search_query"
+    | string;
+  id: string;
+  query: string | null;
+  start_secs: number | null;
+  title: string | null;
+}
+
+export interface YtmMoodItem {
+  title: string;
+  params: string;
+  color: string | null;
+}
+
+export interface YtmMoodGroup {
+  title: string;
+  moods: YtmMoodItem[];
+}
+
+export interface YtmComment {
+  author: string;
+  avatar_url: string | null;
+  text: string;
+  likes: string;
+  published: string;
+}
+
+export interface YtmDownloadEntry {
+  video_id: string;
+  file_path: string;
+  mime_type: string;
+  codec_label: string;
+  size_bytes: number;
+  downloaded_at_epoch: number;
+  track: TrackInfo;
+}
+
 export type WindowMode = "full" | "mini" | "island";
 
 export type NavTab =
   | "home"
   | "now"
   | "search"
+  | "whatsnew"
   | "youtube"
   | "providers"
   | "library"

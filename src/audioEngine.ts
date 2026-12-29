@@ -1,4 +1,4 @@
-import type { ParametricBand } from "./types";
+import type { ParametricBand, SponsorBlockSegment } from "./types";
 
 export const EQ_FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 
@@ -44,6 +44,13 @@ class LocalAudioEngine {
   private normalizeEnabled = false;
   private crossfadeSecs = 0;
   private playbackRate = 1;
+  private preservePitch = true;
+  private skipSilence = false;
+  private silenceAccumTicks = 0;
+  private timeBuf: Uint8Array<ArrayBuffer> | null = null;
+  private sponsorSegments: SponsorBlockSegment[] = [];
+  private skippedSponsorKeys = new Set<string>();
+  private sponsorSkipListener: ((seg: SponsorBlockSegment) => void) | null = null;
   private volumeNorm = 0.8;
 
   private loopA: number | null = null;
@@ -151,6 +158,8 @@ class LocalAudioEngine {
     el.addEventListener("timeupdate", () => {
       if (index !== this.activeDeck) return;
       this.checkLoopBoundary();
+      this.checkSponsorBlock();
+      this.checkTrailingSilence();
       this.checkNearEnd();
     });
     el.addEventListener("ended", () => {
@@ -634,10 +643,113 @@ class LocalAudioEngine {
     this.playbackRate = Math.max(0.5, Math.min(2.0, rate));
     this.decks[0].playbackRate = this.playbackRate;
     this.decks[1].playbackRate = this.playbackRate;
+    this.applyPreservePitch();
   }
 
   getPlaybackRate(): number {
     return this.playbackRate;
+  }
+
+  private applyPreservePitch() {
+    for (const deck of this.decks) {
+      const target = deck as HTMLAudioElement & {
+        preservesPitch?: boolean;
+        webkitPreservesPitch?: boolean;
+        mozPreservesPitch?: boolean;
+      };
+      target.preservesPitch = this.preservePitch;
+      target.webkitPreservesPitch = this.preservePitch;
+      target.mozPreservesPitch = this.preservePitch;
+    }
+  }
+
+  setPreservePitch(preserve: boolean) {
+    this.preservePitch = preserve;
+    this.applyPreservePitch();
+  }
+
+  getPreservePitch(): boolean {
+    return this.preservePitch;
+  }
+
+  setSkipSilence(enabled: boolean) {
+    this.skipSilence = enabled;
+    this.silenceAccumTicks = 0;
+  }
+
+  setSponsorBlockSegments(
+    segments: SponsorBlockSegment[],
+    onSkip?: ((seg: SponsorBlockSegment) => void) | null
+  ) {
+    this.sponsorSegments = [...segments];
+    this.skippedSponsorKeys.clear();
+    if (onSkip !== undefined) {
+      this.sponsorSkipListener = onSkip;
+    }
+  }
+
+  private checkSponsorBlock() {
+    if (!this.sponsorSegments.length || this.audio.paused) return;
+    const t = this.audio.currentTime;
+    const dur = this.audio.duration;
+    if (!Number.isFinite(t) || !Number.isFinite(dur) || dur <= 0) return;
+
+    for (const seg of this.sponsorSegments) {
+      const key = `${seg.start_secs.toFixed(1)}-${seg.end_secs.toFixed(1)}`;
+      if (this.skippedSponsorKeys.has(key)) continue;
+      if (t >= seg.start_secs && t < seg.end_secs - 0.35) {
+        this.skippedSponsorKeys.add(key);
+        if (seg.end_secs >= dur - 0.75) {
+          this.audio.currentTime = Math.max(0, dur - 0.15);
+        } else {
+          this.audio.currentTime = seg.end_secs;
+        }
+        this.sponsorSkipListener?.(seg);
+        this.stateListener?.();
+        return;
+      }
+    }
+  }
+
+  private checkTrailingSilence() {
+    if (!this.skipSilence || this.audio.paused || !this.analyser) {
+      this.silenceAccumTicks = 0;
+      return;
+    }
+    const dur = this.audio.duration;
+    const cur = this.audio.currentTime;
+    if (!Number.isFinite(dur) || dur < 20) return;
+    const remaining = dur - cur;
+    if (remaining > 10 || remaining <= 0.4) {
+      this.silenceAccumTicks = 0;
+      return;
+    }
+    if (!this.timeBuf || this.timeBuf.length !== this.analyser.fftSize) {
+      this.timeBuf = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
+    }
+    this.analyser.getByteTimeDomainData(this.timeBuf);
+    let sumSq = 0;
+    for (let i = 0; i < this.timeBuf.length; i++) {
+      const v = (this.timeBuf[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / this.timeBuf.length);
+    if (rms < 0.008) {
+      this.silenceAccumTicks += 1;
+      if (this.silenceAccumTicks >= 5) {
+        this.silenceAccumTicks = 0;
+        if (this.audio.src !== this.nearEndTriggeredDeckUrl) {
+          this.nearEndTriggeredDeckUrl = this.audio.src;
+          if (this.nearEndListener) {
+            this.nearEndListener();
+          } else {
+            this.audio.currentTime = Math.max(0, dur - 0.05);
+          }
+        }
+      }
+    } else {
+      this.silenceAccumTicks = 0;
+    }
   }
 
   isPlaying(): boolean {

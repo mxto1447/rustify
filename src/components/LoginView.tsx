@@ -1,77 +1,137 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Check, CheckCircle2, Copy, ExternalLink, Headphones, KeyRound, Maximize2, Minus, RefreshCw, X } from "lucide-react";
-import { isTauriRuntime } from "../api";
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  Headphones,
+  Loader2,
+  Maximize2,
+  Minus,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { api, isTauriRuntime } from "../api";
 import rustifyLogo from "../assets/rustify-logo.png";
-import type { SoloistStatus } from "../types";
+import type { DeviceLoginStart, MystifyEngineStatus } from "../types";
 
 interface Props {
-  soloistApiKey: string;
-  soloistExePath: string;
-  spotifyClientId: string;
-  spotifyRedirectUri: string;
   spotifyConnected: boolean;
   spotifyUser: string | null;
-  soloistStatus: SoloistStatus | null;
-  onUnifiedLogin: (
-    soloistKey: string,
-    soloistExe: string,
-    clientId: string,
-    redirectUri: string
-  ) => Promise<void>;
-  onLoginWithRefreshToken: (
-    soloistKey: string,
-    soloistExe: string,
-    clientId: string,
-    refreshToken: string
-  ) => Promise<void>;
-  onActivateSoloist: () => Promise<void>;
-  onOpenSpotifyDesktop: () => Promise<void>;
+  engineStatus: MystifyEngineStatus | null;
+  onConnected: (userName: string | null, product: string | null) => Promise<void>;
   onContinueWithoutSpotify: () => void;
 }
 
 export function LoginView({
-  soloistApiKey,
-  soloistExePath,
-  spotifyClientId,
-  spotifyRedirectUri,
   spotifyConnected,
   spotifyUser,
-  soloistStatus,
-  onUnifiedLogin,
-  onLoginWithRefreshToken,
-  onActivateSoloist,
-  onOpenSpotifyDesktop,
+  engineStatus,
+  onConnected,
   onContinueWithoutSpotify,
 }: Props) {
-  const [key, setKey] = useState(soloistApiKey);
-  const [clientId, setClientId] = useState(spotifyClientId);
-  const [redirectUri, setRedirectUri] = useState(
-    spotifyRedirectUri || "http://127.0.0.1:5173/callback"
-  );
-  const [showRefreshLogin, setShowRefreshLogin] = useState(false);
-  const [refreshToken, setRefreshToken] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [deviceCode, setDeviceCode] = useState<DeviceLoginStart | null>(null);
   const [busy, setBusy] = useState(false);
+  const [autoBusy, setAutoBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
-  const running = Boolean(soloistStatus?.running);
+  const pollTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (soloistApiKey) setKey(soloistApiKey);
-  }, [soloistApiKey]);
+    return () => {
+      if (pollTimerRef.current) {
+        window.clearTimeout(pollTimerRef.current);
+      }
+    };
+  }, []);
 
-  useEffect(() => {
-    if (spotifyClientId) setClientId(spotifyClientId);
-  }, [spotifyClientId]);
-
-  useEffect(() => {
-    if (spotifyRedirectUri) setRedirectUri(spotifyRedirectUri);
-  }, [spotifyRedirectUri]);
-
-  async function copyRedirect() {
+  async function tryDesktopAutoLogin() {
+    setAutoBusy(true);
+    setError("");
+    setStatusMsg("Detectando sesión nativa de Spotify…");
     try {
-      await navigator.clipboard.writeText(redirectUri);
+      const st = await api.mystifyTryAutoLogin();
+      if (st.connected) {
+        setStatusMsg(`Conectado como ${st.user_name || "Spotify"}`);
+        await onConnected(st.user_name, st.product);
+      } else {
+        setError("No se encontró sesión guardada. Usa el botón 'Iniciar sesión con Spotify'.");
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setAutoBusy(false);
+    }
+  }
+
+  async function startDeviceFlow() {
+    if (pollTimerRef.current) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    setBusy(true);
+    setError("");
+    setStatusMsg("Solicitando código de autorización a Spotify…");
+    try {
+      if (!isTauriRuntime()) {
+        await onConnected("Listener", "premium");
+        return;
+      }
+      const started = await api.mystifyStartDeviceLogin();
+      setDeviceCode(started);
+      setStatusMsg("Aprueba el inicio de sesión en tu navegador. Esta ventana se conectará automáticamente.");
+
+      const targetUrl = started.verification_uri_complete || started.verification_uri;
+      if (targetUrl) {
+        void openUrl(targetUrl).catch(() => {});
+      }
+
+      const pollLoop = async (waitSec: number) => {
+        try {
+          const res = await api.mystifyPollDeviceLogin(started.device_code);
+          if (res.status === "approved") {
+            setStatusMsg(`¡Conectado como ${res.user_name || "Spotify"}!`);
+            setBusy(false);
+            await onConnected(res.user_name, res.product);
+            return;
+          }
+          if (res.status === "expired") {
+            setError("El código expiró. Pulsa de nuevo para generar uno nuevo.");
+            setDeviceCode(null);
+            setBusy(false);
+            return;
+          }
+          if (res.status === "denied") {
+            setError("Autorización cancelada en Spotify.");
+            setDeviceCode(null);
+            setBusy(false);
+            return;
+          }
+          const nextWait = res.status === "slow_down" ? Math.min(waitSec + 5, 20) : waitSec;
+          pollTimerRef.current = window.setTimeout(() => void pollLoop(nextWait), nextWait * 1000);
+        } catch (e) {
+          setError(String(e));
+          setBusy(false);
+        }
+      };
+
+      const initialInterval = Math.max(3, started.interval || 5);
+      pollTimerRef.current = window.setTimeout(() => void pollLoop(initialInterval), initialInterval * 1000);
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
+    }
+  }
+
+  async function copyUserCode() {
+    if (!deviceCode?.user_code) return;
+    try {
+      await navigator.clipboard.writeText(deviceCode.user_code);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -79,48 +139,11 @@ export function LoginView({
     }
   }
 
-  async function submit() {
-    setBusy(true);
-    setError("");
-    try {
-      if (!isTauriRuntime()) {
-        throw new Error("Abre la aplicación de escritorio Rustify para vincular tu cuenta.");
-      }
-      await onUnifiedLogin(key.trim(), soloistExePath, clientId.trim(), redirectUri.trim());
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function submitRefreshToken() {
-    setBusy(true);
-    setError("");
-    try {
-      if (!isTauriRuntime()) {
-        throw new Error("Abre la aplicación de escritorio Rustify para vincular tu cuenta.");
-      }
-      await onLoginWithRefreshToken(
-        key.trim(),
-        soloistExePath,
-        clientId.trim(),
-        refreshToken.trim()
-      );
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const needsAuthStep = !running || (!spotifyConnected && Boolean(clientId.trim()));
-
   return (
-    <div className="login-screen">
+    <div className="login-screen mystify-login-screen">
       <header className="login-topbar" data-tauri-drag-region>
         <span className="login-topbar-brand" data-tauri-drag-region>
-          Rustify
+          Rustify · Mystify Native Engine
         </span>
         {isTauriRuntime() && (
           <div className="window-controls">
@@ -139,214 +162,111 @@ export function LoginView({
           </div>
         )}
       </header>
+
       <main className="login-center">
-        <form
-          className="login-card login-card-unified"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submit();
-          }}
-        >
+        <div className="login-card mystify-login-card">
           <img src={rustifyLogo} alt="Rustify" className="login-logo" />
-          <h1 className="login-heading">Conectar Spotify y Biblioteca</h1>
-          <p className="login-subtitle">
-            Inicia sesión de una sola vez en <strong>Spotify Soloist</strong> (motor de audio) y en{" "}
-            <strong>Spotify API</strong> (tus playlists, favoritos y buscador).
-          </p>
-
-          <div className="login-fields-stack">
-            {!running ? (
-              <div className="login-field-group">
-                <div className="login-label-row">
-                  <span>1. Clave de Spotify Soloist</span>
-                  <button
-                    type="button"
-                    className="login-inline-link"
-                    onClick={() =>
-                      void openUrl("https://developer.spotify.com/dashboard/soloist").catch((e) =>
-                        setError(String(e))
-                      )
-                    }
-                  >
-                    <ExternalLink size={11} />
-                    Obtener clave
-                  </button>
-                </div>
-                <input
-                  type="password"
-                  className="glass-input"
-                  required
-                  placeholder="Pega tu Soloist API Key…"
-                  value={key}
-                  onChange={(e) => setKey(e.target.value)}
-                />
-              </div>
-            ) : (
-              <div className="login-step-done">
-                <CheckCircle2 size={15} color="#3be477" />
-                <span>Receptor Soloist iniciado ({soloistStatus?.device_name || "Rustify Soloist"})</span>
-              </div>
-            )}
-
-            {!spotifyConnected ? (
-              <div className="login-field-group">
-                <div className="login-label-row">
-                  <span>2. Spotify Client ID (Biblioteca y Playlists)</span>
-                  <button
-                    type="button"
-                    className="login-inline-link"
-                    onClick={() =>
-                      void openUrl("https://developer.spotify.com/dashboard").catch((e) =>
-                        setError(String(e))
-                      )
-                    }
-                  >
-                    <ExternalLink size={11} />
-                    Developer Dashboard
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  className="glass-input"
-                  required
-                  placeholder="32 caracteres hexadecimales de tu app en Spotify…"
-                  value={clientId}
-                  onChange={(e) => setClientId(e.target.value)}
-                />
-                <div className="login-redirect-row">
-                  <input
-                    type="text"
-                    className="glass-input login-redirect-input"
-                    value={redirectUri}
-                    onChange={(e) => setRedirectUri(e.target.value)}
-                    aria-label="Redirect URI registrada en Spotify"
-                  />
-                  <button
-                    type="button"
-                    className="glass-btn login-copy-btn"
-                    onClick={() => void copyRedirect()}
-                    title="Copia esta Redirect URI en los ajustes de tu app de Spotify"
-                  >
-                    {copied ? <Check size={13} color="#3be477" /> : <Copy size={13} />}
-                    <span>{copied ? "Copiada" : "Redirect URI"}</span>
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="login-step-done">
-                <CheckCircle2 size={15} color="#3be477" />
-                <span>Biblioteca conectada como {spotifyUser || "Spotify"}</span>
-              </div>
-            )}
+          <div className="mystify-login-badge">
+            <Sparkles size={12} />
+            <span>Motor Rust Nativo · Sin Soloist · Sin Claves de Desarrollador</span>
           </div>
-
-          <p className="login-subtitle login-hint-box" role="status">
-            Si es tu primera vez en esta red, elige{" "}
-            <strong>{soloistStatus?.device_name || "Rustify Soloist"}</strong> en «Conectar a un
-            dispositivo» de Spotify. Con la biblioteca autorizada, Rustify intentará vincularlo
-            automáticamente.
+          <h1 className="login-heading">Inicia sesión en Spotify</h1>
+          <p className="login-subtitle">
+            Reproducción directa en Rust (FLAC Lossless / 320 kbps Ogg / Free y Premium), letras palabra a palabra, ecualizador de 12 bandas, Pitch/Key Shifter y fondos de Wallpaper Engine.
           </p>
+
+          {spotifyConnected && (
+            <div className="login-step-done" style={{ marginBottom: 12 }}>
+              <CheckCircle2 size={16} color="#3be477" />
+              <span>Conectado como {spotifyUser || "Spotify"}</span>
+            </div>
+          )}
+
+          {deviceCode ? (
+            <div className="mystify-device-code-box">
+              <div className="mystify-device-code-label">Código de verificación</div>
+              <div className="mystify-device-code-row">
+                <code className="mystify-device-code-value">{deviceCode.user_code}</code>
+                <button
+                  type="button"
+                  className="glass-btn"
+                  onClick={() => void copyUserCode()}
+                  title="Copiar código"
+                >
+                  {copied ? <Check size={14} color="#3be477" /> : <Copy size={14} />}
+                  <span>{copied ? "Copiado" : "Copiar"}</span>
+                </button>
+              </div>
+              <div className="mystify-device-code-actions">
+                <button
+                  type="button"
+                  className="glass-btn primary"
+                  onClick={() =>
+                    void openUrl(
+                      deviceCode.verification_uri_complete || deviceCode.verification_uri
+                    ).catch(() => {})
+                  }
+                >
+                  <ExternalLink size={14} />
+                  <span>Abrir Spotify en el navegador</span>
+                </button>
+                <div className="mystify-device-waiting">
+                  <Loader2 size={14} className="spin" />
+                  <span>Esperando confirmación…</span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="login-actions-stack">
+              <button
+                type="button"
+                className="login-primary-btn mystify-primary-cta"
+                disabled={busy || autoBusy}
+                onClick={() => void startDeviceFlow()}
+              >
+                {busy ? <Loader2 size={16} className="spin" /> : <ShieldCheck size={16} />}
+                <span>Iniciar sesión con Spotify (1 clic)</span>
+              </button>
+
+              {engineStatus?.dbrts_available && (
+                <button
+                  type="button"
+                  className="glass-btn"
+                  style={{ width: "100%", justifyContent: "center", padding: "11px 14px" }}
+                  disabled={busy || autoBusy}
+                  onClick={() => void tryDesktopAutoLogin()}
+                >
+                  {autoBusy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                  <span>Usar sesión activa de Spotify Desktop (DPoP automático)</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {statusMsg && !error && (
+            <p className="login-subtitle" style={{ marginTop: 10, fontSize: 12.5 }}>
+              {statusMsg}
+            </p>
+          )}
 
           {error && (
-            <p className="login-error" role="alert">
+            <p className="login-error" role="alert" style={{ marginTop: 10 }}>
               {error}
             </p>
           )}
 
-          {needsAuthStep || !spotifyConnected ? (
-            <>
-              <button
-                type="submit"
-                className="login-primary-btn"
-                disabled={busy || (!running && !key.trim()) || (!spotifyConnected && !clientId.trim())}
-              >
-                {busy
-                  ? "Conectando Soloist y Biblioteca…"
-                  : running && !spotifyConnected
-                    ? "Autorizar Biblioteca y Vincular"
-                    : "Iniciar sesión en Soloist y Biblioteca"}
-              </button>
+          <div className="login-footer-divider" />
 
-              {!spotifyConnected && (
-                <div style={{ width: "100%", marginTop: 6 }}>
-                  <button
-                    type="button"
-                    className="login-inline-link"
-                    style={{ margin: "0 auto", display: "inline-flex" }}
-                    onClick={() => setShowRefreshLogin((v) => !v)}
-                  >
-                    <KeyRound size={12} />
-                    {showRefreshLogin
-                      ? "Ocultar acceso con Refresh Token"
-                      : "¿Ya tienes un Refresh Token? Iniciar sesión directo"}
-                  </button>
-
-                  {showRefreshLogin && (
-                    <div
-                      className="login-field-group"
-                      style={{
-                        marginTop: 10,
-                        padding: 12,
-                        borderRadius: 12,
-                        background: "rgba(255,255,255,0.04)",
-                        border: "1px solid rgba(255,255,255,0.09)",
-                      }}
-                    >
-                      <input
-                        type="password"
-                        className="glass-input"
-                        placeholder="Pega tu Spotify Refresh Token (AQA...)"
-                        value={refreshToken}
-                        onChange={(e) => setRefreshToken(e.target.value)}
-                        style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}
-                      />
-                      <button
-                        type="button"
-                        className="glass-btn primary"
-                        style={{ marginTop: 8, width: "100%", justifyContent: "center" }}
-                        disabled={busy || !clientId.trim() || !refreshToken.trim()}
-                        onClick={() => void submitRefreshToken()}
-                      >
-                        <KeyRound size={13} />
-                        {busy ? "Validando Refresh Token…" : "Conectar con Refresh Token"}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="login-actions-dual">
-              <button
-                type="button"
-                className="login-primary-btn"
-                disabled={busy}
-                onClick={() => void onActivateSoloist()}
-              >
-                <RefreshCw size={14} />
-                Vincular Soloist automáticamente
-              </button>
-              <button
-                type="button"
-                className="glass-btn"
-                style={{ justifyContent: "center" }}
-                onClick={() => void onOpenSpotifyDesktop()}
-              >
-                Abrir Spotify Desktop
-              </button>
-            </div>
-          )}
-
-          <div className="login-guest-divider">o empieza al instante sin credenciales</div>
           <button
             type="button"
-            className="login-guest-btn"
+            className="glass-btn"
+            style={{ width: "100%", justifyContent: "center", padding: "10px 14px" }}
             onClick={onContinueWithoutSpotify}
           >
-            <Headphones size={15} />
-            Entrar sin Spotify (YouTube Music, Música Local y Fondos)
+            <Headphones size={14} />
+            <span>Continuar sin Spotify (YouTube Music, Radio y Archivos Locales)</span>
           </button>
-        </form>
+        </div>
       </main>
     </div>
   );

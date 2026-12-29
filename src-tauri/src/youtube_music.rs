@@ -1,12 +1,15 @@
 use crate::models::{
-    AlbumPage, AlbumSummary, ArtistPage, ArtistSummary, TrackInfo, YtmHomeSection, YtmSearchResults,
+    AlbumPage, AlbumSummary, ArtistPage, ArtistSummary, LyricLine, LyricsResponse, TrackInfo,
+    YtmComment, YtmDownloadEntry, YtmHomeSection, YtmMoodGroup, YtmMoodItem, YtmSearchResults,
 };
+use base64::Engine as _;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, Semaphore};
 
@@ -20,6 +23,9 @@ pub struct ResolvedStream {
     pub user_agent: String,
     pub content_length: Option<u64>,
     pub codec_label: String,
+    pub hls_manifest_url: Option<String>,
+    pub audio_track_id: Option<String>,
+    pub loudness_db: Option<f32>,
 }
 
 #[derive(Clone)]
@@ -1128,7 +1134,8 @@ pub fn get_spool_codec(video_id: &str) -> Option<String> {
     }
 }
 
-/// Returns an existing or newly spawned Sonora-style progressive RAM spool for `video_id`.
+/// Returns an existing or newly spawned Sonora/Aeri progressive RAM spool for `video_id`.
+/// Checks Aeri-style offline downloads first so saved songs play in 0ms without network.
 pub fn get_or_start_spool(video_id: &str) -> SpoolHandle {
     let vid = video_id.trim().to_string();
     {
@@ -1146,6 +1153,32 @@ pub fn get_or_start_spool(video_id: &str) -> SpoolHandle {
                     return Arc::clone(existing);
                 }
                 map.remove(&vid);
+            }
+
+            // Fast path: serve from local offline downloads folder if present on disk!
+            if let Some(entry) = find_downloaded_entry(&vid) {
+                if let Ok(bytes) = std::fs::read(&entry.file_path) {
+                    if !bytes.is_empty() {
+                        let len = bytes.len() as u64;
+                        let handle = Arc::new(SpooledTrack {
+                            state: std::sync::Mutex::new(SpoolState {
+                                data: bytes,
+                                total_len: Some(len),
+                                mime_type: entry.mime_type,
+                                codec_label: format!("{} (Offline)", entry.codec_label),
+                                resolved: None,
+                                ready: true,
+                                done: true,
+                                error: None,
+                                last_accessed: Instant::now(),
+                            }),
+                            notify: Notify::new(),
+                        });
+                        map.insert(vid.clone(), Arc::clone(&handle));
+                        evict_spool_cache_if_needed(&mut map, &vid);
+                        return handle;
+                    }
+                }
             }
 
             let handle = Arc::new(SpooledTrack {
@@ -1277,8 +1310,21 @@ async fn run_spool_download(video_id: String, handle: SpoolHandle) {
     // 2. Open first chunk (bytes=0-262143) directly — proves 200/206 AND loads initial audio in ONE round-trip!
     let mut active_stream: Option<ResolvedStream> = None;
     let mut first_resp: Option<reqwest::Response> = None;
+    let mut hls_fallback_info: Option<(String, String, Option<String>)> = None;
 
     for cand in candidates {
+        if hls_fallback_info.is_none() {
+            if let Some(ref hls_url) = cand.hls_manifest_url {
+                hls_fallback_info = Some((
+                    hls_url.clone(),
+                    cand.user_agent.clone(),
+                    cand.audio_track_id.clone(),
+                ));
+            }
+        }
+        if cand.url.is_empty() {
+            continue;
+        }
         let range_end = cand
             .content_length
             .map(|len| (FIRST_CHUNK_BYTES - 1).min(len.saturating_sub(1)))
@@ -1316,6 +1362,18 @@ async fn run_spool_download(video_id: String, handle: SpoolHandle) {
             fallback_cands.push(ytdlp);
         }
         for cand in fallback_cands {
+            if hls_fallback_info.is_none() {
+                if let Some(ref hls_url) = cand.hls_manifest_url {
+                    hls_fallback_info = Some((
+                        hls_url.clone(),
+                        cand.user_agent.clone(),
+                        cand.audio_track_id.clone(),
+                    ));
+                }
+            }
+            if cand.url.is_empty() {
+                continue;
+            }
             let range_end = cand
                 .content_length
                 .map(|len| (FIRST_CHUNK_BYTES - 1).min(len.saturating_sub(1)))
@@ -1342,6 +1400,12 @@ async fn run_spool_download(video_id: String, handle: SpoolHandle) {
     let (mut stream_info, mut resp) = match (active_stream, first_resp) {
         (Some(s), Some(r)) => (s, r),
         _ => {
+            // Aeri visionOS HLS itag 234 fallback: works even when progressive URLs are blocked!
+            if let Some((hls_url, ua, track_id)) = hls_fallback_info {
+                if spool_hls_audio(&hls_url, &ua, track_id.as_deref(), &handle).await.is_ok() {
+                    return;
+                }
+            }
             if let Ok(mut st) = handle.state.lock() {
                 st.error = Some("YouTube CDN rechazó los flujos de audio".to_string());
                 st.ready = true;
@@ -1430,6 +1494,7 @@ async fn run_spool_download(video_id: String, handle: SpoolHandle) {
 
     // 3. Continue spooling the rest of the track in fast 2 MB chunks
     let mut retries = 0u8;
+    let mut progressive_cutoff = false;
     loop {
         if let Some(t) = total_len {
             if offset >= t {
@@ -1479,13 +1544,32 @@ async fn run_spool_download(video_id: String, handle: SpoolHandle) {
             _ => {
                 retries += 1;
                 if retries > 2 {
-                    if let Ok(mut st) = handle.state.lock() {
-                        st.error = Some("Interrupción descargando audio".to_string());
-                    }
+                    progressive_cutoff = true;
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(180)).await;
             }
+        }
+    }
+
+    // Aeri anti-1MiB-cutoff recovery: if YouTube cut off the progressive URL mid-stream,
+    // transparently switch to visionOS HLS itag 234 ADTS AAC segments!
+    if progressive_cutoff {
+        if let Some(ref hls_url) = stream_info.hls_manifest_url {
+            if spool_hls_audio(
+                hls_url,
+                &stream_info.user_agent,
+                stream_info.audio_track_id.as_deref(),
+                &handle,
+            )
+            .await
+            .is_ok()
+            {
+                return;
+            }
+        }
+        if let Ok(mut st) = handle.state.lock() {
+            st.error = Some("Interrupción descargando audio".to_string());
         }
     }
 
@@ -1496,6 +1580,162 @@ async fn run_spool_download(video_id: String, handle: SpoolHandle) {
         st.done = true;
     }
     handle.notify.notify_waiters();
+}
+
+/// Aeri's `xtags` check: URL-safe base64 protobuf containing `acont=original` so dubbed
+/// audio tracks are skipped in favor of the original recording.
+fn is_original_xtags(xtags: &str) -> bool {
+    const PAIR: &[u8] = b"\x05acont\x12\x08original";
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(xtags.trim_end_matches('='))
+        .is_ok_and(|b| b.windows(PAIR.len()).any(|w| w == PAIR))
+}
+
+/// Extracts the payload start offset after any leading ID3v2 tag (used by Apple HLS ADTS segments).
+fn id3_payload_offset(data: &[u8]) -> usize {
+    if data.len() < 10 || &data[..3] != b"ID3" {
+        return 0;
+    }
+    let size = data[6..10]
+        .iter()
+        .fold(0usize, |n, &b| (n << 7) | (b & 0x7F) as usize);
+    let footer = if data[5] & 0x10 != 0 { 10 } else { 0 };
+    (10 + size + footer).min(data.len())
+}
+
+/// Picks the HLS audio rendition matching `group` (e.g. "234" AAC-LC) and optional `audioTrack.id`.
+fn hls_audio_playlist(master: &str, group: &str, track_id: Option<&str>) -> Option<String> {
+    let group_tag = format!("GROUP-ID=\"{group}\"");
+    let renditions = || {
+        master.lines().filter(|l| {
+            l.starts_with("#EXT-X-MEDIA:")
+                && l.contains("TYPE=AUDIO")
+                && l.contains(&group_tag)
+                && l.contains("URI=\"")
+        })
+    };
+    let wanted = track_id.map(|t| format!("YT-EXT-AUDIO-CONTENT-ID=\"{t}\""));
+    let line = wanted
+        .and_then(|w| renditions().find(|l| l.contains(&w)))
+        .or_else(|| renditions().next())?;
+    let uri = &line[line.find("URI=\"")? + 5..];
+    Some(uri[..uri.find('"')?].to_owned())
+}
+
+/// Extracts ordered segment URLs from an HLS media playlist.
+fn hls_segment_urls(base_url: &str, media: &str) -> Vec<String> {
+    let base = url::Url::parse(base_url).ok();
+    let mut out = Vec::new();
+    for line in media.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with("http://") || line.starts_with("https://") {
+            out.push(line.to_string());
+        } else if let Some(ref b) = base {
+            if let Ok(joined) = b.join(line) {
+                out.push(joined.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Downloads YouTube's visionOS HLS `itag 234` AAC-LC segments, strips Apple ID3 headers,
+/// and concatenates clean ADTS AAC frames directly into the RAM spooler.
+async fn spool_hls_audio(
+    master_url: &str,
+    user_agent: &str,
+    track_id: Option<&str>,
+    handle: &SpoolHandle,
+) -> Result<(), String> {
+    let master_resp = ytm_stream_client()
+        .get(master_url)
+        .header("User-Agent", user_agent)
+        .send()
+        .await
+        .map_err(|e| format!("HLS master error: {e}"))?;
+    if !master_resp.status().is_success() {
+        return Err(format!("HLS master HTTP {}", master_resp.status()));
+    }
+    let master_text = master_resp
+        .text()
+        .await
+        .map_err(|e| format!("HLS master text: {e}"))?;
+
+    let media_url = hls_audio_playlist(&master_text, "234", track_id)
+        .or_else(|| hls_audio_playlist(&master_text, "233", track_id))
+        .ok_or_else(|| "Sin pista de audio AAC en manifiesto HLS".to_string())?;
+
+    let media_resp = ytm_stream_client()
+        .get(&media_url)
+        .header("User-Agent", user_agent)
+        .send()
+        .await
+        .map_err(|e| format!("HLS media error: {e}"))?;
+    if !media_resp.status().is_success() {
+        return Err(format!("HLS media HTTP {}", media_resp.status()));
+    }
+    let media_text = media_resp
+        .text()
+        .await
+        .map_err(|e| format!("HLS media text: {e}"))?;
+    let segments = hls_segment_urls(&media_url, &media_text);
+    if segments.is_empty() {
+        return Err("Manifiesto HLS sin segmentos".to_string());
+    }
+
+    // Reset spool buffer to clean ADTS AAC container
+    if let Ok(mut st) = handle.state.lock() {
+        st.data.clear();
+        st.total_len = None;
+        st.mime_type = "audio/aac".to_string();
+        st.codec_label = "AAC HLS 128k".to_string();
+        st.error = None;
+    }
+
+    let mut total_written = 0usize;
+    for seg_url in segments {
+        let Ok(resp) = ytm_stream_client()
+            .get(&seg_url)
+            .header("User-Agent", user_agent)
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(bytes) = resp.bytes().await else {
+            continue;
+        };
+        let start = id3_payload_offset(&bytes);
+        if start >= bytes.len() {
+            continue;
+        }
+        let adts_slice = &bytes[start..];
+        total_written += adts_slice.len();
+        if let Ok(mut st) = handle.state.lock() {
+            st.data.extend_from_slice(adts_slice);
+            if st.data.len() >= 64 * 1024 {
+                st.ready = true;
+            }
+        }
+        handle.notify.notify_waiters();
+    }
+
+    if total_written == 0 {
+        return Err("Segmentos HLS vacíos".to_string());
+    }
+
+    if let Ok(mut st) = handle.state.lock() {
+        st.total_len = Some(st.data.len() as u64);
+        st.ready = true;
+        st.done = true;
+    }
+    handle.notify.notify_waiters();
+    Ok(())
 }
 
 async fn resolve_innertube_candidates(video_id: &str) -> Vec<ResolvedStream> {
@@ -1608,6 +1848,22 @@ async fn resolve_innertube_candidates_from(
             continue;
         };
 
+        let hls_manifest_url = data
+            .pointer("/streamingData/hlsManifestUrl")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let track_loudness_db = data
+            .pointer("/playerConfig/audioConfig/trackAbsoluteLoudnessLkfs")
+            .or_else(|| data.pointer("/playerConfig/audioConfig/perceptualLoudnessDb"))
+            .and_then(|v| v.as_f64())
+            .map(|track| {
+                let target = data
+                    .pointer("/playerConfig/audioConfig/loudnessTargetLkfs")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(-14.0);
+                (track - target) as f32
+            });
+
         let mut batch: Vec<(u64, ResolvedStream)> = Vec::new();
         for list_key in ["adaptiveFormats", "formats"] {
             if let Some(arr) = data
@@ -1619,10 +1875,30 @@ async fn resolve_innertube_candidates_from(
                         continue;
                     };
                     let mime = fmt.get("mimeType").and_then(|m| m.as_str()).unwrap_or("");
-                    let bitrate = fmt.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
-                    let Some(score) = score_audio_mime(mime, bitrate) else {
+                    let bitrate = fmt
+                        .get("averageBitrate")
+                        .or_else(|| fmt.get("bitrate"))
+                        .and_then(|b| b.as_u64())
+                        .unwrap_or(0);
+                    let Some(base_score) = score_audio_mime(mime, bitrate) else {
                         continue;
                     };
+                    // Aeri original-track preference: boost original xtags (`acont=original`)
+                    // or default audioTrack so dubbed multi-language tracks are never picked.
+                    let lang_boost: u64 = if fmt
+                        .get("xtags")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(is_original_xtags)
+                    {
+                        10_000_000
+                    } else if fmt.pointer("/audioTrack/audioIsDefault") == Some(&Value::Bool(true))
+                        || fmt.get("audioTrack").is_none()
+                    {
+                        5_000_000
+                    } else {
+                        0
+                    };
+                    let score = base_score + lang_boost;
                     let content_length = fmt.get("contentLength").and_then(|v| {
                         v.as_u64()
                             .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
@@ -1633,6 +1909,15 @@ async fn resolve_innertube_candidates_from(
                         .unwrap_or("audio/mp4")
                         .trim()
                         .to_string();
+                    let audio_track_id = fmt
+                        .pointer("/audioTrack/id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    let loudness_db = fmt
+                        .get("loudnessDb")
+                        .and_then(|v| v.as_f64())
+                        .map(|v| v as f32)
+                        .or(track_loudness_db);
                     batch.push((
                         score,
                         ResolvedStream {
@@ -1641,9 +1926,30 @@ async fn resolve_innertube_candidates_from(
                             user_agent: ua.to_string(),
                             content_length,
                             codec_label: format_codec_label(mime, bitrate),
+                            hls_manifest_url: hls_manifest_url.clone(),
+                            audio_track_id,
+                            loudness_db,
                         },
                     ));
                 }
+            }
+        }
+
+        if batch.is_empty() {
+            if let Some(hls_url) = hls_manifest_url {
+                batch.push((
+                    1,
+                    ResolvedStream {
+                        url: String::new(),
+                        mime_type: "audio/aac".to_string(),
+                        user_agent: ua.to_string(),
+                        content_length: None,
+                        codec_label: "AAC HLS 128k".to_string(),
+                        hls_manifest_url: Some(hls_url),
+                        audio_track_id: None,
+                        loudness_db: track_loudness_db,
+                    },
+                ));
             }
         }
 
@@ -1725,7 +2031,681 @@ async fn resolve_via_ytdlp(video_id: &str) -> Result<ResolvedStream, String> {
         user_agent: "Mozilla/5.0".to_string(),
         content_length: None,
         codec_label: "AAC".to_string(),
+        hls_manifest_url: None,
+        audio_track_id: None,
+        loudness_db: None,
     })
+}
+
+// ==================== AERI YTM EXPLORE, MOODS, CHARTS, SUGGESTIONS, COMMENTS, TIMED LYRICS & OFFLINE DOWNLOADS ====================
+
+fn color_u32_to_hex(color: u64) -> Option<String> {
+    if color == 0 {
+        return None;
+    }
+    let rgb = (color & 0x00FF_FFFF) as u32;
+    Some(format!("#{:06x}", rgb))
+}
+
+/// Fetches YouTube Music Moods & Genres (`FEmusic_moods_and_genres`).
+pub async fn get_moods() -> Result<Vec<YtmMoodGroup>, String> {
+    let body = json!({
+        "context": web_remix_context(),
+        "browseId": "FEmusic_moods_and_genres"
+    });
+    let root = innertube_post("browse", body).await?;
+    let mut groups = Vec::new();
+    let sections = root
+        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    for sec in sections {
+        let Some(grid) = sec.get("gridRenderer") else {
+            continue;
+        };
+        let title = grid
+            .pointer("/header/gridHeaderRenderer/title")
+            .map(runs_text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Categorías".to_string());
+        let moods: Vec<YtmMoodItem> = grid
+            .get("items")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let btn = item.get("musicNavigationButtonRenderer")?;
+                let params = btn
+                    .pointer("/clickCommand/browseEndpoint/params")
+                    .and_then(|v| v.as_str())?
+                    .to_string();
+                let label = btn.get("buttonText").map(runs_text)?;
+                if label.is_empty() {
+                    return None;
+                }
+                let color = btn
+                    .pointer("/solid/leftStripeColor")
+                    .and_then(|v| v.as_u64())
+                    .and_then(color_u32_to_hex);
+                Some(YtmMoodItem {
+                    title: label,
+                    params,
+                    color,
+                })
+            })
+            .collect();
+        if !moods.is_empty() {
+            groups.push(YtmMoodGroup { title, moods });
+        }
+    }
+    Ok(groups)
+}
+
+/// Fetches shelves for a specific YouTube Music Mood or Genre category.
+pub async fn get_mood_sections(params: &str) -> Result<Vec<YtmHomeSection>, String> {
+    let body = json!({
+        "context": web_remix_context(),
+        "browseId": "FEmusic_moods_and_genres_category",
+        "params": params
+    });
+    let root = innertube_post("browse", body).await?;
+    let mut sections = Vec::new();
+    walk_collect_shelves(&root, &mut sections);
+    Ok(sections)
+}
+
+/// Fetches YouTube Music Charts (`FEmusic_charts`) globally ("ZZ") or by country code.
+pub async fn get_charts(country: Option<&str>) -> Result<Vec<YtmHomeSection>, String> {
+    let code = country.unwrap_or("ZZ");
+    let body = json!({
+        "context": web_remix_context(),
+        "browseId": "FEmusic_charts",
+        "params": "sgYPRkVtdXNpY19leHBsb3Jl",
+        "formData": {
+            "selectedValues": [code]
+        }
+    });
+    let root = innertube_post("browse", body).await?;
+    let mut sections = Vec::new();
+    walk_collect_shelves(&root, &mut sections);
+    Ok(sections)
+}
+
+/// Live search autocomplete suggestions from YouTube Music (`music/get_search_suggestions`).
+pub async fn get_search_suggestions(input: &str) -> Result<Vec<String>, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let body = json!({
+        "context": web_remix_context(),
+        "input": trimmed
+    });
+    let root = innertube_post("music/get_search_suggestions", body).await?;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    if let Some(sections) = root.get("contents").and_then(|v| v.as_array()) {
+        for sec in sections {
+            if let Some(items) = sec
+                .pointer("/searchSuggestionsSectionRenderer/contents")
+                .and_then(|v| v.as_array())
+            {
+                for item in items {
+                    let query = item
+                        .pointer("/searchSuggestionRenderer/navigationEndpoint/searchEndpoint/query")
+                        .or_else(|| {
+                            item.pointer("/historySuggestionRenderer/navigationEndpoint/searchEndpoint/query")
+                        })
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            item.pointer("/searchSuggestionRenderer/suggestion")
+                                .map(runs_text)
+                                .filter(|s| !s.is_empty())
+                        });
+                    if let Some(q) = query {
+                        if seen.insert(q.to_lowercase()) {
+                            out.push(q);
+                            if out.len() >= 8 {
+                                return Ok(out);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn find_first_string(v: &Value, key: &str) -> Option<String> {
+    match v {
+        Value::Object(m) => m
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| m.values().find_map(|x| find_first_string(x, key))),
+        Value::Array(a) => a.iter().find_map(|x| find_first_string(x, key)),
+        _ => None,
+    }
+}
+
+fn walk_collect_comments(val: &Value, out: &mut Vec<YtmComment>) {
+    match val {
+        Value::Object(map) => {
+            if let Some(c) = map.get("commentEntityPayload") {
+                let text = c
+                    .pointer("/properties/content/content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !text.is_empty() {
+                    let author = c
+                        .pointer("/author/displayName")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Usuario")
+                        .to_string();
+                    let avatar_url = c
+                        .pointer("/author/avatarThumbnailUrl")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    let likes = c
+                        .pointer("/toolbar/likeCountNotliked")
+                        .or_else(|| c.pointer("/toolbar/likeCountA11y"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let published = c
+                        .pointer("/properties/publishedTime")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    out.push(YtmComment {
+                        author,
+                        avatar_url,
+                        text,
+                        likes,
+                        published,
+                    });
+                }
+            } else if let Some(c) = map.get("commentRenderer") {
+                let text = c.get("contentText").map(runs_text).unwrap_or_default();
+                if !text.trim().is_empty() {
+                    let author = c
+                        .get("authorText")
+                        .map(runs_text)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "Usuario".to_string());
+                    let avatar_url = c
+                        .pointer("/authorThumbnail/thumbnails/0/url")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    let likes = c
+                        .get("voteCount")
+                        .map(runs_text)
+                        .unwrap_or_default();
+                    let published = c
+                        .get("publishedTimeText")
+                        .map(runs_text)
+                        .unwrap_or_default();
+                    out.push(YtmComment {
+                        author,
+                        avatar_url,
+                        text: text.trim().to_string(),
+                        likes,
+                        published,
+                    });
+                }
+            }
+            for v in map.values() {
+                if out.len() >= 40 {
+                    return;
+                }
+                walk_collect_comments(v, out);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                if out.len() >= 40 {
+                    return;
+                }
+                walk_collect_comments(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Fetches comments from YouTube Music's watch Comments tab (Aeri `ytm::comments`).
+pub async fn get_comments(video_id: &str) -> Result<Vec<YtmComment>, String> {
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return Ok(Vec::new());
+    }
+    let watch = innertube_post(
+        "next",
+        json!({
+            "context": web_remix_context(),
+            "videoId": vid
+        }),
+    )
+    .await?;
+
+    let tabs = watch
+        .pointer("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let comment_tab = tabs
+        .iter()
+        .find(|t| {
+            let title = t
+                .pointer("/tabRenderer/title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            title.eq_ignore_ascii_case("Comments") || title.eq_ignore_ascii_case("Comentarios")
+        })
+        .or_else(|| {
+            tabs.iter().find(|t| {
+                t.pointer("/tabRenderer/content/sectionListRenderer")
+                    .is_some()
+            })
+        });
+
+    let Some(token) = comment_tab.and_then(|t| find_first_string(&t["tabRenderer"]["content"], "continuation")) else {
+        return Ok(Vec::new());
+    };
+
+    let cont = innertube_post(
+        "next",
+        json!({
+            "context": web_remix_context(),
+            "continuation": token
+        }),
+    )
+    .await?;
+
+    let mut comments = Vec::new();
+    walk_collect_comments(&cont, &mut comments);
+    Ok(comments)
+}
+
+/// Resolves metadata (`TrackInfo`) for a single YouTube videoId (used by Universal Link Paste).
+pub async fn get_track_info(video_id: &str) -> Result<TrackInfo, String> {
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return Err("video_id vacío".to_string());
+    }
+    let watch = innertube_post(
+        "next",
+        json!({
+            "context": web_remix_context(),
+            "videoId": vid,
+            "isAudioOnly": true,
+            "enablePersistentPlaylistPanel": true
+        }),
+    )
+    .await?;
+
+    let mut raw = Vec::new();
+    walk_collect_panel_tracks(&watch, &mut raw);
+    if let Some(track) = raw.into_iter().find(|t| t.id == vid) {
+        return Ok(track);
+    }
+
+    // Fallback via standard YouTube oEmbed so any valid videoId resolves cleanly
+    let oembed_url = format!(
+        "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={vid}&format=json"
+    );
+    if let Ok(resp) = ytm_client().get(&oembed_url).send().await {
+        if let Ok(val) = resp.json::<Value>().await {
+            let title = val
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("YouTube Music")
+                .to_string();
+            let artist = val
+                .get("author_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("YouTube")
+                .to_string();
+            let cover_url = val
+                .get("thumbnail_url")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            return Ok(TrackInfo {
+                id: vid.to_string(),
+                uri: format!("ytm:track:{vid}"),
+                title,
+                artist,
+                album: "YouTube Music".to_string(),
+                duration_ms: 0,
+                cover_url,
+                source: "youtube".to_string(),
+                local_path: None,
+                explicit: false,
+                artist_id: None,
+                album_id: None,
+            });
+        }
+    }
+
+    Err(format!("No se encontró la pista {vid} en YouTube Music"))
+}
+
+/// Fetches YouTube Music's own synced/plain lyrics via `next` -> `MPLY…` + `ANDROID_MUSIC` `timedLyricsModel`.
+/// Never uses Aeri's private lyrics proxy.
+pub async fn get_timed_lyrics(
+    video_id: &str,
+    artist: &str,
+    title: &str,
+) -> Option<LyricsResponse> {
+    let vid = video_id.trim();
+    if vid.len() != 11 {
+        return None;
+    }
+    let watch = innertube_post(
+        "next",
+        json!({
+            "context": web_remix_context(),
+            "videoId": vid
+        }),
+    )
+    .await
+    .ok()?;
+
+    let tabs = watch
+        .pointer("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs")
+        .and_then(|v| v.as_array())?;
+
+    let browse_id = tabs
+        .iter()
+        .filter_map(|t| {
+            t.pointer("/tabRenderer/endpoint/browseEndpoint/browseId")
+                .and_then(|v| v.as_str())
+        })
+        .find(|id| id.starts_with("MPLY"))?;
+
+    // 1. Try ANDROID_MUSIC timed lyrics first
+    const AM_VER: &str = "9.50.51";
+    const FIELDS: &str = "contents/elementRenderer/newElement/type/componentType/model/timedLyricsModel/lyricsData/timedLyricsData(lyricLine,cueRange)";
+    let timed_body = json!({
+        "context": {
+            "client": {
+                "clientName": "ANDROID_MUSIC",
+                "clientVersion": AM_VER,
+                "hl": "en",
+                "gl": "US"
+            }
+        },
+        "browseId": browse_id
+    });
+
+    if let Ok(resp) = ytm_client()
+        .post("https://music.youtube.com/youtubei/v1/browse")
+        .query(&[("prettyPrint", "false"), ("fields", FIELDS)])
+        .header(
+            "User-Agent",
+            format!("com.google.android.apps.youtube.music/{AM_VER} (Linux; U; Android 14) gzip"),
+        )
+        .header("X-YouTube-Client-Name", "21")
+        .header("X-YouTube-Client-Version", AM_VER)
+        .json(&timed_body)
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<Value>().await {
+                if let Some(arr) = val
+                    .pointer("/contents/elementRenderer/newElement/type/componentType/model/timedLyricsModel/lyricsData/timedLyricsData")
+                    .and_then(|v| v.as_array())
+                {
+                    let mut lines = Vec::new();
+                    for item in arr {
+                        let start_ms = item
+                            .pointer("/cueRange/startTimeMilliseconds")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| s.parse::<u64>().ok());
+                        let end_ms = item
+                            .pointer("/cueRange/endTimeMilliseconds")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| s.parse::<u64>().ok());
+                        let text = item
+                            .get("lyricLine")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if let Some(start) = start_ms {
+                            if !text.is_empty() && text != "♪" {
+                                lines.push(LyricLine {
+                                    time_ms: start,
+                                    end_ms,
+                                    text,
+                                    words: Vec::new(),
+                                    romanized: None,
+                                    background_text: None,
+                                    is_background: false,
+                                });
+                            }
+                        }
+                    }
+                    if !lines.is_empty() {
+                        let plain = lines
+                            .iter()
+                            .map(|l| l.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        return Some(LyricsResponse {
+                            track_name: title.to_string(),
+                            artist_name: artist.to_string(),
+                            synced: true,
+                            word_synced: false,
+                            instrumental: false,
+                            lines,
+                            plain_lyrics: Some(plain),
+                            source: "YouTube Music (Timed)".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: web plain lyrics from the same MPLY browseId
+    let web_page = innertube_post(
+        "browse",
+        json!({
+            "context": web_remix_context(),
+            "browseId": browse_id
+        }),
+    )
+    .await
+    .ok()?;
+
+    let plain: String = web_page
+        .pointer("/contents/sectionListRenderer/contents")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.pointer("/musicDescriptionShelfRenderer/description"))
+        .map(runs_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string();
+
+    if plain.is_empty() {
+        return None;
+    }
+
+    let lines = plain
+        .lines()
+        .map(|l| LyricLine {
+            time_ms: 0,
+            end_ms: None,
+            text: l.to_string(),
+            words: Vec::new(),
+            romanized: None,
+            background_text: None,
+            is_background: false,
+        })
+        .collect();
+
+    Some(LyricsResponse {
+        track_name: title.to_string(),
+        artist_name: artist.to_string(),
+        synced: false,
+        word_synced: false,
+        instrumental: false,
+        lines,
+        plain_lyrics: Some(plain),
+        source: "YouTube Music".to_string(),
+    })
+}
+
+// ==================== AERI OFFLINE DOWNLOADS ====================
+
+pub fn ytm_downloads_dir() -> PathBuf {
+    let base = dirs::audio_dir()
+        .or_else(dirs::download_dir)
+        .unwrap_or_else(crate::config::app_data_dir);
+    let dir = base.join("Rustify Downloads");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn ytm_downloads_index_path() -> PathBuf {
+    crate::config::app_data_dir().join("ytm_downloads.json")
+}
+
+pub fn list_downloads() -> Vec<YtmDownloadEntry> {
+    let path = ytm_downloads_index_path();
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<YtmDownloadEntry> = serde_json::from_str(&raw).unwrap_or_default();
+    entries.retain(|e| std::path::Path::new(&e.file_path).exists());
+    entries
+}
+
+fn save_downloads_index(entries: &[YtmDownloadEntry]) -> Result<(), String> {
+    let path = ytm_downloads_index_path();
+    let data = serde_json::to_string_pretty(entries)
+        .map_err(|e| format!("Error serializando descargas: {e}"))?;
+    std::fs::write(&path, data).map_err(|e| format!("Error guardando índice de descargas: {e}"))
+}
+
+pub fn find_downloaded_entry(video_id: &str) -> Option<YtmDownloadEntry> {
+    let vid = video_id.trim();
+    list_downloads()
+        .into_iter()
+        .find(|e| e.video_id == vid && std::path::Path::new(&e.file_path).exists())
+}
+
+fn sanitize_download_filename(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    clean.trim().chars().take(90).collect()
+}
+
+/// Downloads a YouTube Music track to `Music/Rustify Downloads` for instant offline playback.
+pub async fn download_track(track: TrackInfo) -> Result<YtmDownloadEntry, String> {
+    let vid = track.id.trim().to_string();
+    if vid.is_empty() {
+        return Err("ID de pista vacío".to_string());
+    }
+    if let Some(existing) = find_downloaded_entry(&vid) {
+        return Ok(existing);
+    }
+
+    let handle = get_or_start_spool(&vid);
+    // Wait until full track finishes downloading into RAM spool
+    for _ in 0..240 {
+        let state_check = handle
+            .state
+            .lock()
+            .map(|s| (s.done, s.error.clone()))
+            .unwrap_or((true, Some("Lock error".to_string())));
+        if let Some(err) = state_check.1 {
+            return Err(err);
+        }
+        if state_check.0 {
+            break;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(500), handle.notify.notified()).await;
+    }
+
+    let (bytes, mime_type, codec_label) = {
+        let st = handle
+            .state
+            .lock()
+            .map_err(|_| "No se pudo leer el buffer de audio".to_string())?;
+        if let Some(ref err) = st.error {
+            return Err(err.clone());
+        }
+        if st.data.is_empty() {
+            return Err("No se recibieron bytes de audio".to_string());
+        }
+        (st.data.clone(), st.mime_type.clone(), st.codec_label.clone())
+    };
+
+    let ext = if mime_type.contains("webm") {
+        "webm"
+    } else if mime_type.contains("aac") {
+        "aac"
+    } else {
+        "m4a"
+    };
+    let stem = sanitize_download_filename(&format!("{} - {} [{}]", track.artist, track.title, vid));
+    let out_path = ytm_downloads_dir().join(format!("{stem}.{ext}"));
+    std::fs::write(&out_path, &bytes)
+        .map_err(|e| format!("Error escribiendo archivo descargado: {e}"))?;
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let entry = YtmDownloadEntry {
+        video_id: vid.clone(),
+        file_path: out_path.to_string_lossy().to_string(),
+        mime_type,
+        codec_label,
+        size_bytes: bytes.len() as u64,
+        downloaded_at_epoch: now,
+        track,
+    };
+
+    let mut entries = list_downloads();
+    entries.retain(|e| e.video_id != vid);
+    entries.insert(0, entry.clone());
+    save_downloads_index(&entries)?;
+    Ok(entry)
+}
+
+pub fn delete_download(video_id: &str) -> Result<(), String> {
+    let vid = video_id.trim();
+    let mut entries = list_downloads();
+    for entry in entries.iter().filter(|e| e.video_id == vid) {
+        let _ = std::fs::remove_file(&entry.file_path);
+    }
+    entries.retain(|e| e.video_id != vid);
+    save_downloads_index(&entries)
 }
 
 #[cfg(test)]
@@ -1743,6 +2723,43 @@ mod tests {
         assert!(score_audio_mime(r#"audio/mp4; codecs="ec-3""#, 256_000).is_none());
         assert!(score_audio_mime(r#"audio/mp4; codecs="ac-3""#, 256_000).is_none());
         assert!(score_audio_mime(r#"video/mp4; codecs="avc1""#, 500_000).is_none());
+    }
+
+    #[test]
+    fn aeri_xtags_and_hls_helpers_work() {
+        let original = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(b"\x0a\x11\x0a\x05acont\x12\x08original");
+        let dubbed = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(b"\x0a\x10\x0a\x05acont\x12\x06dubbed");
+        assert!(is_original_xtags(&original));
+        assert!(!is_original_xtags(&dubbed));
+
+        // ID3v2 header of 10 bytes + 4-byte syncsafe size (5) => offset 15
+        let mut pkt = b"ID3\x04\x00\x00\x00\x00\x00\x05hello".to_vec();
+        pkt.extend_from_slice(&[0xFF, 0xF1, 0x50, 0x80]);
+        assert_eq!(id3_payload_offset(&pkt), 15);
+        assert_eq!(id3_payload_offset(&[0xFF, 0xF1, 0x50, 0x80]), 0);
+
+        let master = concat!(
+            "#EXTM3U\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",YT-EXT-AUDIO-CONTENT-ID=\"ar.1\",URI=\"https://cdn.example/ar.m3u8\"\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",YT-EXT-AUDIO-CONTENT-ID=\"en.4\",URI=\"https://cdn.example/en.m3u8\"\n"
+        );
+        assert_eq!(
+            hls_audio_playlist(master, "234", Some("en.4")).as_deref(),
+            Some("https://cdn.example/en.m3u8")
+        );
+        let segs = hls_segment_urls(
+            "https://cdn.example/pl/index.m3u8",
+            "#EXTM3U\n#EXTINF:5.0,\nseg0.aac\n#EXTINF:5.0,\nhttps://cdn.example/seg1.aac\n#EXT-X-ENDLIST\n",
+        );
+        assert_eq!(
+            segs,
+            vec![
+                "https://cdn.example/pl/seg0.aac".to_string(),
+                "https://cdn.example/seg1.aac".to_string()
+            ]
+        );
     }
 
     #[test]

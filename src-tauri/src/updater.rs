@@ -1,5 +1,5 @@
 use crate::models::{ChangelogEntry, UpdateProgressEvent, UpdateStatusInfo};
-use crate::soloist::SoloistManager;
+use crate::mystify_bridge::MystifyEngine;
 use reqwest::Client;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -466,7 +466,7 @@ pub fn cleanup_old_update_files() {
 
 pub async fn install_latest_update(
     app: tauri::AppHandle,
-    soloist: Arc<SoloistManager>,
+    mystify: Arc<MystifyEngine>,
 ) -> Result<(), String> {
     emit_progress(&app, "checking", 2, "Verificando última versión en GitHub Releases…");
     let candidate = fetch_remote_releases().await?;
@@ -514,7 +514,7 @@ pub async fn install_latest_update(
                 }
 
                 emit_progress(&app, "restarting", 100, "Reiniciando Rustify actualizado…");
-                soloist.shutdown_for_restart().await;
+                mystify.stop_playback().await;
                 let _ = std::process::Command::new(&current_exe).spawn();
                 app.exit(0);
                 return Ok(());
@@ -545,7 +545,7 @@ pub async fn install_latest_update(
             97,
             format!("Ejecutando actualizador automático a v{}…", target_ver),
         );
-        soloist.shutdown_for_restart().await;
+        mystify.stop_playback().await;
         std::process::Command::new(&temp_setup)
             .arg("/S")
             .spawn()

@@ -9,6 +9,8 @@ import {
   Play,
   Radio,
   RefreshCw,
+  RotateCcw,
+  Shuffle,
   Trash2,
   X,
 } from "lucide-react";
@@ -24,10 +26,15 @@ interface Props {
   radioSeed?: TrackInfo | null;
   onClose: () => void;
   onRefresh: () => void;
-  onPlayTrack: (track: TrackInfo) => void;
+  onPlayTrack: (track: TrackInfo, queueIndex?: number) => void;
   onRemoveQueueIndex?: (index: number) => void;
   onReorderQueue?: (fromIndex: number, toIndex: number) => void;
   onClearQueue?: () => void;
+  onUndoQueue?: () => void;
+  keepQueueOnSwitch?: boolean;
+  onToggleKeepQueue?: (keep: boolean) => void;
+  shuffleMode?: string;
+  onChangeShuffleMode?: (mode: string) => void;
   onSaveQueueAsPlaylist?: (tracks: TrackInfo[]) => void;
   onRefreshRadio?: (seed: TrackInfo) => void;
   onTrackContextMenu?: (track: TrackInfo, e: React.MouseEvent) => void;
@@ -46,6 +53,11 @@ export const QueueDrawer: React.FC<Props> = ({
   onRemoveQueueIndex,
   onReorderQueue,
   onClearQueue,
+  onUndoQueue,
+  keepQueueOnSwitch = false,
+  onToggleKeepQueue,
+  shuffleMode = "random",
+  onChangeShuffleMode,
   onSaveQueueAsPlaylist,
   onRefreshRadio,
   onTrackContextMenu,
@@ -113,9 +125,67 @@ export const QueueDrawer: React.FC<Props> = ({
 
         {tab === "queue" ? (
           <>
+            {queue.can_undo && onUndoQueue && (
+              <div className="mystify-undo-banner">
+                <span>Cambio en cola disponible para deshacer</span>
+                <button
+                  type="button"
+                  className="glass-btn primary"
+                  style={{ padding: "4px 10px", fontSize: 12 }}
+                  onClick={onUndoQueue}
+                  title="Deshacer último cambio (Ctrl+Z)"
+                >
+                  <RotateCcw size={12} />
+                  <span>Deshacer (Ctrl+Z)</span>
+                </button>
+              </div>
+            )}
+
+            {(onToggleKeepQueue || onChangeShuffleMode) && (
+              <div className="mystify-queue-prefs">
+                {onChangeShuffleMode && (
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, color: "var(--ink-secondary)" }}>
+                      <Shuffle size={12} />
+                      Aleatorio
+                    </span>
+                    <div className="mystify-filter-chips">
+                      {(
+                        [
+                          ["random", "Azar"],
+                          ["balanced", "Equilibrado"],
+                          ["fresh", "Fresco"],
+                          ["smart", "Smart"],
+                        ] as const
+                      ).map(([m, lbl]) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={`mystify-chip ${shuffleMode === m ? "active" : ""}`}
+                          onClick={() => onChangeShuffleMode(m)}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {onToggleKeepQueue && (
+                  <label className="pitch-toggle-row" style={{ marginTop: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={keepQueueOnSwitch}
+                      onChange={(e) => onToggleKeepQueue(e.target.checked)}
+                    />
+                    <span>Mantener cola manual al cambiar de canción o playlist</span>
+                  </label>
+                )}
+              </div>
+            )}
+
             {!spotifyConnected && !editableQueue && (
               <div className="glass-panel" style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
-                Conecta Spotify API en Ajustes o reproduce YouTube Music para gestionar la cola.
+                Conecta Spotify o reproduce YouTube Music para gestionar la cola.
               </div>
             )}
 
@@ -281,7 +351,7 @@ export const QueueDrawer: React.FC<Props> = ({
                           type="button"
                           className="icon-btn"
                           style={{ width: 28, height: 28 }}
-                          onClick={() => onPlayTrack(tr)}
+                          onClick={() => onPlayTrack(tr, idx)}
                           title="Reproducir ahora"
                         >
                           <Play size={13} fill="currentColor" />

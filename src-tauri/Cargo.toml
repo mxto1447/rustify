@@ -1,7 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "crates/mystify-proto",
+    "crates/mystify-core",
+    "crates/mystify-audio",
+    "crates/mystify-player",
+]
+
+[workspace.package]
+version = "3.0.0"
+edition = "2021"
+license = "MIT"
+
+[patch.crates-io]
+symphonia-codec-vorbis = { path = "vendor/symphonia-codec-vorbis" }
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["json", "socks", "rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time", "process"] }
+
 [package]
 name = "rustify"
-version = "2.1.2"
-description = "Rustify — Minimalist Rust Spotify desktop client integrated with Wallpaper Engine"
+version = "3.0.0"
+description = "Rustify — Native Rust Spotify desktop client with Mystify playback engine and Wallpaper Engine"
 authors = ["Rustify"]
 edition = "2021"
 
@@ -13,13 +37,17 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+mystify-proto = { path = "crates/mystify-proto" }
+mystify-core = { path = "crates/mystify-core" }
+mystify-audio = { path = "crates/mystify-audio" }
+mystify-player = { path = "crates/mystify-player" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time", "process"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
 axum = "0.8"
 tower-http = { version = "0.6", features = ["cors"] }
 base64 = "0.22"
@@ -31,8 +59,6 @@ mime_guess = "2"
 dirs = "6"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "ogg", "vorbis"] }
-librespot = { version = "0.8.0", default-features = false, features = ["rustls-tls-webpki-roots", "rodio-backend"] }
-tokio-tungstenite = "0.28"
 futures-util = "0.3"
 
 [target.'cfg(windows)'.dependencies]
@@ -48,6 +74,7 @@ windows = { version = "0.58", features = [
     "Win32_Security_Cryptography",
     "Win32_System_JobObjects",
     "Win32_System_Memory",
+    "Win32_System_Power",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }

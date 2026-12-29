@@ -7,6 +7,7 @@ import {
   Library,
   ListMusic,
   Maximize2,
+  MessageSquare,
   Mic2,
   Music2,
   Radio,
@@ -14,12 +15,14 @@ import {
   Settings,
   Sliders,
   Sparkles,
+  ThumbsUp,
   Wallpaper,
 } from "lucide-react";
-import { formatMs } from "../api";
+import { api, formatMs } from "../api";
 import { audioEngine } from "../audioEngine";
 import { usePlaybackProgress } from "../playbackProgressStore";
-import type { LyricsResponse, NowPlayingState, QueueState, TrackInfo } from "../types";
+import { findMystifyTheme } from "../themes";
+import type { LyricsResponse, NowPlayingState, QueueState, TrackInfo, YtmComment } from "../types";
 
 interface Props {
   nowPlaying: NowPlayingState;
@@ -29,6 +32,8 @@ interface Props {
   queue: QueueState;
   visualizerStyle: "bars" | "wave" | "halo" | "off";
   zenMode: boolean;
+  themePreset?: string;
+  showYtmComments?: boolean;
   spotifyConnected: boolean;
   soloistPaired: boolean;
   builtinReady: boolean;
@@ -57,6 +62,8 @@ const NowPlayingViewInner: React.FC<Props> = ({
   queue,
   visualizerStyle,
   zenMode,
+  themePreset,
+  showYtmComments = true,
   spotifyConnected,
   soloistPaired,
   builtinReady,
@@ -77,9 +84,46 @@ const NowPlayingViewInner: React.FC<Props> = ({
   onOpenEqualizer,
 }) => {
   const displayProgressMs = usePlaybackProgress();
-  const [rightTab, setRightTab] = useState<"lyrics" | "queue">("lyrics");
+  const [rightTab, setRightTab] = useState<"lyrics" | "queue" | "comments">("lyrics");
+  const [comments, setComments] = useState<YtmComment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsTrackId, setCommentsTrackId] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeLineRef = useRef<HTMLDivElement | null>(null);
+
+  const npStyle = findMystifyTheme(themePreset || "adaptive").nowPlayingStyle || "default";
+  const isYtmTrack = nowPlaying.track?.source === "youtube";
+
+  useEffect(() => {
+    if (!isYtmTrack && rightTab === "comments") {
+      setRightTab("lyrics");
+    }
+  }, [isYtmTrack, rightTab]);
+
+  useEffect(() => {
+    const vid = nowPlaying.track?.id;
+    if (rightTab !== "comments" || !isYtmTrack || !vid) return;
+    if (commentsTrackId === vid) return;
+    let cancelled = false;
+    setCommentsLoading(true);
+    api
+      .ytmGetComments(vid)
+      .then((list) => {
+        if (!cancelled) {
+          setComments(list);
+          setCommentsTrackId(vid);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setComments([]);
+      })
+      .finally(() => {
+        if (!cancelled) setCommentsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rightTab, isYtmTrack, nowPlaying.track?.id, commentsTrackId]);
 
   useEffect(() => {
     if (visualizerStyle === "off") return;
@@ -231,7 +275,18 @@ const NowPlayingViewInner: React.FC<Props> = ({
             : "Rustify");
 
   return (
-    <div className={`np-editorial ${zenMode ? "zen" : ""}`}>
+    <div
+      className={`np-editorial ${zenMode ? "zen" : ""} np-theme-${npStyle} ${
+        nowPlaying.is_playing ? "is-playing" : ""
+      }`}
+    >
+      {(npStyle === "fullbleed" || npStyle === "kawarp") && track?.cover_url && (
+        <div
+          className="np-fullbleed-backdrop"
+          style={{ backgroundImage: `url(${track.cover_url})` }}
+          aria-hidden="true"
+        />
+      )}
       {/* Subtle Top Action Strip */}
       <div className="np-toolbar">
         <div className="np-source-tag">
@@ -258,6 +313,16 @@ const NowPlayingViewInner: React.FC<Props> = ({
                 <ListMusic size={13} />
                 Cola ({queue.queue.length})
               </button>
+              {isYtmTrack && showYtmComments && (
+                <button
+                  type="button"
+                  className={rightTab === "comments" ? "active" : ""}
+                  onClick={() => setRightTab("comments")}
+                >
+                  <MessageSquare size={13} />
+                  Comentarios
+                </button>
+              )}
             </div>
           )}
 
@@ -311,7 +376,7 @@ const NowPlayingViewInner: React.FC<Props> = ({
             {track?.cover_url && <div className="np-artwork-glow" aria-hidden="true" />}
             <button
               type="button"
-              className={`np-artwork ${nowPlaying.is_playing ? "playing" : ""}`}
+              className={`np-artwork now-art-frame ${nowPlaying.is_playing ? "playing" : ""}`}
               onClick={onOpenFullscreen}
               title="Ver en pantalla completa (F)"
             >
@@ -527,6 +592,43 @@ const NowPlayingViewInner: React.FC<Props> = ({
                   <span>Sin letra sincronizada para "{track.title}"</span>
                 </div>
               )
+            ) : rightTab === "comments" ? (
+              <div className="np-queue-scroll">
+                <div className="np-queue-heading">Comentarios de YouTube Music</div>
+                {commentsLoading ? (
+                  <div className="np-stream-placeholder">Cargando comentarios…</div>
+                ) : comments.length === 0 ? (
+                  <div className="np-stream-placeholder">
+                    <MessageSquare size={24} />
+                    <span>No hay comentarios disponibles para esta pista.</span>
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    {comments.map((c, idx) => (
+                      <div key={`${c.author}-${idx}`} className="aeri-comment-card">
+                        {c.avatar_url ? (
+                          <img src={c.avatar_url} alt="" className="aeri-comment-avatar" loading="lazy" />
+                        ) : (
+                          <div className="aeri-comment-avatar" />
+                        )}
+                        <div className="aeri-comment-body">
+                          <div className="aeri-comment-header">
+                            <span className="aeri-comment-author">{c.author}</span>
+                            {c.published && <span>· {c.published}</span>}
+                            {c.likes && (
+                              <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <ThumbsUp size={11} />
+                                {c.likes}
+                              </span>
+                            )}
+                          </div>
+                          <div className="aeri-comment-text">{c.text}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="np-queue-scroll">
                 <div className="np-queue-heading">A continuación</div>
